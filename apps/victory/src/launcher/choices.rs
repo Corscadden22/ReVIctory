@@ -324,6 +324,7 @@ impl Choices {
             return;
         }
         if vram_mb <= 8704 {
+            self.series_s = true;
             self.output = "1920x1080".to_owned();
             if self.fsr == 0 {
                 self.fsr = 1;
