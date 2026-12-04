@@ -263,6 +263,7 @@ pub(crate) struct Stats {
     /// Other processes on the same adapter: `(estimated_total_bytes, top_processes)`.
     pub(crate) vram_others: Option<(u64, Vec<(String, u64)>)>,
     pub(crate) commit: u64,
+    /// Game process physical RAM in use (working set) and total installed RAM.
     pub(crate) ram_used: u64,
     pub(crate) ram_total: u64,
     pub(crate) commit_used: u64,
@@ -2591,7 +2592,7 @@ fn dev_tab(ui: &mut egui::Ui, stats: &Stats, actions: &mut Vec<Action>, state: &
                     );
                     ui.add(egui::Label::new(RichText::new(capacity).size(10.0).color(FAINT)).wrap());
                     hairline(ui);
-                    kv(ui, "System RAM", format!("{:.1} / {:.1} GiB", gib(stats.ram_used), gib(stats.ram_total)), TEXT);
+                    kv(ui, "RAM", format!("{:.1} / {:.1} GiB", gib(stats.ram_used), gib(stats.ram_total)), TEXT);
                     kv(ui, "Commit", format!("{:.1} GiB (sys {:.1}/{:.1})", gib(stats.commit), gib(stats.commit_used), gib(stats.commit_total)), DIM);
                 });
 
@@ -3177,8 +3178,8 @@ pub(crate) mod tests {
             vram_parts: [2_900 << 20, 4_100 << 20, 1_300 << 20, 800 << 20],
             vram_other: Some(2_700 << 20),
             vram_others: None,
-            commit: 33 << 30,
-            ram_used: 41 << 30,
+            commit: 31 << 30,
+            ram_used: 21 << 30,
             ram_total: 64 << 30,
             commit_used: 52 << 30,
             commit_total: 80 << 30,
