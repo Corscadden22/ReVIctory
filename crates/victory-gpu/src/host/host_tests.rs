@@ -227,7 +227,10 @@ mod refresh_tests {
                 copies.push((Shadow::unbacked((region + from) as u64, data, (to - from) as u64, false), data));
             }
         }
-        let byte = |at: usize| unsafe { (at as *const u8).read_volatile() };
+        let byte = |at: usize| {
+            // SAFETY: `at` lies inside the test's own allocated title memory regions.
+            unsafe { (at as *const u8).read_volatile() }
+        };
         for round in 0..600 {
             for _ in 0..random.below(4) {
                 let at = regions[random.below(2)] + random.below(LEN - 64);
@@ -241,6 +244,7 @@ mod refresh_tests {
                     continue;
                 }
                 for i in 0..n {
+                    // SAFETY: `at + i` lies within the test's writable title memory region.
                     unsafe { ((at + i) as *mut u8).write_volatile(random.below(256) as u8) };
                 }
             }
@@ -264,6 +268,8 @@ mod refresh_tests {
             for (shadow, at, n) in &ranges {
                 let data = copies.iter().find(|c| Arc::ptr_eq(&c.0, shadow)).unwrap().1;
                 let start = shadow.span().0 as usize;
+                // SAFETY: `at..at+n` and `data + (at - start)..+n` are valid initialized regions
+                // owned by this test and no refresh threads are running after `submission`.
                 let same = unsafe {
                     std::slice::from_raw_parts(*at as *const u8, *n) == std::slice::from_raw_parts(data.add(at - start), *n)
                 };
@@ -341,7 +347,10 @@ mod refresh_tests {
         const LEN: usize = 24 * PAGE;
         let rounds: usize = std::env::var("VICTORY_TEST_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
         let region = title(LEN, true);
-        let dword = |at: usize| unsafe { &*((region + at) as *const AtomicU32) };
+        let dword = |at: usize| {
+            // SAFETY: `region + at` is a 4-byte-aligned address inside the test's own `LEN`-byte allocation.
+            unsafe { &*((region + at) as *const AtomicU32) }
+        };
         let carded = [Carded::new(region, LEN, 3), Carded::new(region + 4 * PAGE + 1000, LEN - 6 * PAGE - 4, 5)];
         let plain = {
             let (start, len) = (region + 700, LEN - 9000);
@@ -538,7 +547,7 @@ mod refresh_tests {
         let _one = crate::watch::one_test_at_a_time();
         const BIG: usize = 174 << 20;
         let big = title(BIG, true);
-        // SAFETY (both): the test's own memory.
+        // SAFETY: `big` points to a `BIG`-byte writable allocation owned by this test.
         unsafe { std::ptr::write_bytes(big as *mut u8, 1, BIG) };
         let copy = Shadow::unbacked(big as u64, memory(BIG), BIG as u64, true);
         copy.update(big, BIG);
@@ -549,6 +558,7 @@ mod refresh_tests {
         let mut best = f64::MAX;
         for round in 0..30 {
             for i in 0..12 {
+                // SAFETY: computed offset is within `2700 * PAGE + 64 < BIG`, inside the test allocation.
                 unsafe { ((big + (i * 211 + round) % 2700 * PAGE + 64) as *mut u8).write_volatile(round as u8) };
             }
             let started = std::time::Instant::now();
@@ -835,7 +845,8 @@ mod refresh_tests {
             for round in 0..24u32 {
                 // The title writes this frame's controls: some halves, a
                 // different set each round, and once in a while all of them.
-                // SAFETY (all blocks): the test's own memory.
+                // SAFETY: `at..at + LEN` lies inside the test's own writable allocation,
+                // and `off` is even and bounded by `LEN - 2`.
                 unsafe {
                     if round % 7 == 3 {
                         std::ptr::write_bytes(at as *mut u8, round as u8, LEN);

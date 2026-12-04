@@ -566,8 +566,8 @@ fn keep(from: &mpsc::Receiver<Told>) {
                                 .filter(|p| p.frame + 3 >= bad_frame && p.frame <= bad_frame + 3)
                                 .cloned()
                                 .collect();
-                            if !burst.is_empty() {
-                                let range = (burst.front().unwrap().frame, burst.back().unwrap().frame);
+                            if let (Some(first), Some(last)) = (burst.front(), burst.back()) {
+                                let range = (first.frame, last.frame);
                                 let notes_text = {
                                     let notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
                                     noted(&notes, range)

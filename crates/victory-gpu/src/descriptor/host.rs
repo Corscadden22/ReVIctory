@@ -3581,9 +3581,9 @@ impl HostHeap {
     #[cfg(feature = "diagnostics")]
     pub(crate) fn watch_bytes(&self, index: u32, handle: u64) -> (Vec<u8>, Option<Vec<u8>>) {
         let step = self.step as usize;
-        // SAFETY: a slot of our heap, whose descriptors lie in memory the CPU
-        // reads (diagnostics only: never in a timed run).
         let shown = if index < self.count {
+            // SAFETY: `index < self.count`, so `self.cpu(index)` points to a valid `step`-byte
+            // descriptor in our host heap (diagnostics only).
             unsafe { std::slice::from_raw_parts(self.cpu(index).ptr as *const u8, step) }.to_vec()
         } else {
             Vec::new()

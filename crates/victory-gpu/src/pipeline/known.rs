@@ -407,6 +407,7 @@ pub fn process_rss_bytes() -> u64 {
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: `PROCESS_MEMORY_COUNTERS` is a plain C struct where all-zero bits are valid.
     let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     // SAFETY: valid struct with `cb` initialized, querying current process.

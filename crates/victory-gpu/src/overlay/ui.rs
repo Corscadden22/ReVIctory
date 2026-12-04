@@ -3357,8 +3357,7 @@ pub(crate) mod tests {
         for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0)] {
             let ctx = egui::Context::default();
             apply_style(&ctx);
-            let mut state = MenuState::default();
-            state.tab = Tab::Dev;
+            let mut state = MenuState { tab: Tab::Dev, ..Default::default() };
             let margin = 14.0_f32;
             let drawer_w = (w * 0.37_f32).clamp(420.0, 520.0).min((w - 2.0 * margin).max(320.0));
             let min_x = margin;

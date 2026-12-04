@@ -603,6 +603,8 @@ fn record_clamp_as(
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
     );
     let skip = usize::from(!waits);
+    // SAFETY: `l` is an open command list, `c.root`/`c.pso` are valid compute pipeline objects,
+    // and the bound GPU addresses and `dst` resource are live with valid states.
     unsafe {
         // Earlier shader writes (the title's argument and count passes) first.
         l.ResourceBarrier(&first[skip..]);
@@ -1029,8 +1031,10 @@ void main() {
             found.map(|d| d & 1)
         };
         let at = PIECE + 1234;
-        // SAFETY (each): inside the mapping.
-        let set = |value: u8| unsafe { now_ptr.add(at).write_volatile(value) };
+        let set = |value: u8| {
+            // SAFETY: `now_ptr.add(at)` lies inside the mapped upload buffer owned by the test.
+            unsafe { now_ptr.add(at).write_volatile(value) }
+        };
         // 0: the hashes are stored, nothing is flagged.
         assert_eq!(run(&mut warp, 0), [7, 7, 7]);
         assert_eq!(run(&mut warp, 1), [0, 0, 0]);
@@ -1911,8 +1915,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
 }
 "#;
         let pass = compile_cs(&gpu.device, SOURCE).expect("the pass must compile");
-        // SAFETY: plain heap creation.
         let heap = |visible: bool, n: u32| -> ID3D12DescriptorHeap {
+            // SAFETY: `gpu.device` is a valid D3D12 device and the descriptor heap desc is valid.
             unsafe {
                 gpu.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,

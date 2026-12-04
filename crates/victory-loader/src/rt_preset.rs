@@ -327,6 +327,7 @@ mod tests {
         assert_eq!(r1, Patched::Done);
         assert_eq!(&fake[64..64 + PRESET_LEN], &Preset::Balanced.bytes());
         // Applying a second time must refuse because bytes no longer match stock.
+        // SAFETY: `fake` is a live writable buffer of 512 bytes.
         let r2 = unsafe { apply_at(fake.as_mut_ptr() as usize, fake.len(), 64, Preset::Performance) };
         assert_eq!(r2, Patched::Differs);
     }

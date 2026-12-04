@@ -54,10 +54,11 @@ pub trait Keep {
 /// # Safety
 /// `at` points at a value of `size` bytes.
 unsafe fn plain(kind: i32, at: *const c_void, size: usize) -> Part {
-    // SAFETY: the caller's.
+    // SAFETY: caller guarantees `at` points to `size` readable initialized bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(at.cast::<u8>(), size) };
     Part::Plain {
         kind,
-        data: Blob(unsafe { std::slice::from_raw_parts(at.cast::<u8>(), size) }.to_vec()),
+        data: Blob(bytes.to_vec()),
     }
 }
 
