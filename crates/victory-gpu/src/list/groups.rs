@@ -1502,12 +1502,16 @@ mod gpu {
                 WaitForSingleObject(event, INFINITE);
                 assert!(device.GetDeviceRemovedReason().is_ok(), "the device lives");
                 let values: Vec<u32> = read(&back, bytes as usize)
-                    .chunks_exact(4)
-                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&c| u32::from_le_bytes(c))
                     .collect();
                 let t: Vec<u64> = read(&stamps_back, 16)
-                    .chunks_exact(8)
-                    .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&c| u64::from_le_bytes(c))
                     .collect();
                 (values, t[1].wrapping_sub(t[0]) as f64 / frequency * 1e3)
             };

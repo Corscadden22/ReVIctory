@@ -102,7 +102,7 @@ fn load_pack_index(idx_path: &Path, pack_len: u64) -> Option<(HashMap<[u8; 32], 
     }
     let count = body.len() / PACK_INDEX_ENTRY;
     let mut index = HashMap::with_capacity(count);
-    for chunk in body.chunks_exact(PACK_INDEX_ENTRY) {
+    for chunk in body.as_chunks::<PACK_INDEX_ENTRY>().0 {
         let mut key = [0u8; 32];
         key.copy_from_slice(&chunk[..32]);
         let off = u64::from_le_bytes(chunk[32..40].try_into().ok()?);

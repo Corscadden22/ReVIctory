@@ -381,12 +381,12 @@ fn shrink(rows: &[u8], width: usize, height: usize, pitch: usize, step: usize, p
         for row in 0..step {
             let line = &rows[(y * step + row) * pitch..][..w * step * 4];
             for (sum, pixels) in sums.iter_mut().zip(line.chunks_exact(step * 4)) {
-                for p in pixels.chunks_exact(4) {
+                for p in pixels.as_chunks::<4>().0 {
                     let c = match pixel {
                         Pixel::Rgba => [p[0], p[1], p[2]],
                         Pixel::Bgra => [p[2], p[1], p[0]],
                         Pixel::Rgb10 => {
-                            let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                            let v = u32::from_le_bytes(*p);
                             [(v >> 2) as u8, (v >> 12) as u8, (v >> 22) as u8]
                         }
                     };
@@ -704,7 +704,7 @@ fn held(at: u64, len: usize, mut read: impl FnMut(u64, &mut [u8]) -> bool) -> St
     if bytes.is_empty() || !read(at, &mut bytes) {
         return "not there".into();
     }
-    let zeros = bytes.chunks_exact(4).filter(|c| **c == [0; 4]).count();
+    let zeros = bytes.as_chunks::<4>().0.iter().filter(|&&c| c == [0; 4]).count();
     format!("{:08x}/{zeros}", folded(&bytes))
 }
 
@@ -1037,9 +1037,11 @@ pub(crate) fn constants(at: u64, size: usize) -> String {
         return format!("{at:#x}:not there");
     }
     let first: Vec<String> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(4)
-        .map(|c| format!("{:08x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .map(|&c| format!("{:08x}", u32::from_le_bytes(c)))
         .collect();
     format!("{at:#x}+{size:#x}:{:08x}({})", folded(&bytes), first.join("."))
 }
@@ -1719,9 +1721,7 @@ mod tests {
 
         let plain = vec![[100.0; 3]; ACROSS * DOWN];
         let mut lit = plain.clone();
-        for k in 0..8 {
-            lit[k] = [200.0, 100.0, 100.0];
-        }
+        lit[..8].fill([200.0, 100.0, 100.0]);
         let make = |frame: u64, flashed: bool| {
             let mut p = picture(frame, 12);
             p.width = 2;

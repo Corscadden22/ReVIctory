@@ -2262,12 +2262,14 @@ mod tests {
         // Verify proj * inv_proj == I for both inverted and standard depth.
         for inv_depth in [true, false] {
             let (p, ip) = perspective_matrices(1.2, 16.0 / 9.0, 0.1, 1000.0, inv_depth);
-            for r in 0..4 {
-                for c in 0..4 {
-                    let mut sum = 0.0f32;
-                    for k in 0..4 {
-                        sum += p[r][k] * ip[k][c];
+            for (r, p_row) in p.iter().enumerate() {
+                let mut row = [0.0f32; 4];
+                for (&a, ip_row) in p_row.iter().zip(&ip) {
+                    for (acc, &b) in row.iter_mut().zip(ip_row) {
+                        *acc += a * b;
                     }
+                }
+                for (c, sum) in row.into_iter().enumerate() {
                     let want = if r == c { 1.0 } else { 0.0 };
                     assert!((sum - want).abs() < 1e-4, "inv_depth={inv_depth} ({r},{c}) got {sum}");
                 }

@@ -123,9 +123,7 @@ impl Preset {
                     put_f32(&mut out, base + 8, 0.5);
                     put_f32(&mut out, base + 12, 0.5);
                 }
-                for off in 0xbc..=0xc0 {
-                    out[off] = 0;
-                }
+                out[0xbc..=0xc0].fill(0);
                 for off in [0xdc, 0xe0, 0xe4] {
                     put_f32(&mut out, off, 0.0);
                 }

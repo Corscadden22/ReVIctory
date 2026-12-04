@@ -1036,15 +1036,15 @@ mod tests {
             assert_eq!(&heap_mem[12 * 32..13 * 32], &null_uav_recs[2]);
             assert_eq!(&heap_mem[13 * 32..14 * 32], &RESOLVED_CBV_DESC);
             assert_eq!(&heap_mem[14 * 32..15 * 32], &null_cbv_rec);
-            for s in 10..15 {
-                assert_eq!(slots[s].swap(0, Relaxed), 1, "slot {s} must be marked");
+            for (s, slot) in (10..15).zip(&slots[10..15]) {
+                assert_eq!(slot.swap(0, Relaxed), 1, "slot {s} must be marked");
             }
             assert_eq!(chunks[0].swap(0, Relaxed), 1);
 
             // Second identical call: all 5 writes elided, 0 marks set!
             fill_descriptor_table(ctx, layout.as_ptr(), table_dst, base, GFX_LAYOUT, true);
-            for s in 10..15 {
-                assert_eq!(slots[s].load(Relaxed), 0, "slot {s} should be elided on identical rewrite");
+            for (s, slot) in (10..15).zip(&slots[10..15]) {
+                assert_eq!(slot.load(Relaxed), 0, "slot {s} should be elided on identical rewrite");
             }
             assert_eq!(chunks[0].load(Relaxed), 0);
 

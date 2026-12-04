@@ -1977,8 +1977,8 @@ fn refresh_vehicle_catalog(base: usize) -> usize {
         {
             type Lookup = unsafe extern "system" fn(u64, *mut u32, u8) -> usize;
             let mut seen = std::collections::HashSet::with_capacity(store_count);
-            for chunk in raw_offsets.chunks_exact(4) {
-                let off = u32::from_le_bytes(chunk.try_into().unwrap_or_default()) as usize;
+            for chunk in raw_offsets.as_chunks::<4>().0 {
+                let off = u32::from_le_bytes(*chunk) as usize;
                 if off == 0 {
                     continue;
                 }
@@ -2171,7 +2171,7 @@ impl ItemDbIndex {
             && let Some(raw) = read(item_ptr, item_count * 0x68)
         {
             idx.item_cats.reserve(item_count);
-            for e in raw.chunks_exact(0x68) {
+            for e in raw.as_chunks::<0x68>().0 {
                 let key = u32_at(e, 0x00);
                 if key != 0 {
                     idx.item_cats.insert(key, (u32_at(e, 0x14), u32_at(e, 0x18)));
@@ -2186,7 +2186,7 @@ impl ItemDbIndex {
             && let Some(raw) = read(bundle_ptr, bundle_count * 0x20)
         {
             idx.bundle_ui_keys.reserve(bundle_count);
-            for e in raw.chunks_exact(0x20) {
+            for e in raw.as_chunks::<0x20>().0 {
                 let key = u32_at(e, 0x00);
                 let ui_key = u32_at(e, 0x08);
                 if key != 0 && ui_key != 0 {
@@ -2202,7 +2202,7 @@ impl ItemDbIndex {
             && let Some(raw) = read(ui_ptr, ui_count * 0x30)
         {
             idx.item_ui.reserve(ui_count);
-            for e in raw.chunks_exact(0x30) {
+            for e in raw.as_chunks::<0x30>().0 {
                 let key = u32_at(e, 0x00);
                 if key != 0 {
                     idx.item_ui.insert(key, (u32_at(e, 0x08), u64_at(e, 0x10) as usize, u16_at(e, 0x18)));
@@ -2217,7 +2217,7 @@ impl ItemDbIndex {
             && let Some(raw) = read(bui_ptr, bui_count * 0x30)
         {
             idx.bundle_ui.reserve(bui_count);
-            for e in raw.chunks_exact(0x30) {
+            for e in raw.as_chunks::<0x30>().0 {
                 let key = u32_at(e, 0x00);
                 if key != 0 {
                     idx.bundle_ui.insert(key, (u32_at(e, 0x08), u64_at(e, 0x10) as usize, u16_at(e, 0x18)));
@@ -2238,7 +2238,7 @@ impl ItemDbIndex {
         if groups_ptr != 0 && count > 0
             && let Some(raw) = read(groups_ptr, count * 0x18)
         {
-            for g in raw.chunks_exact(0x18) {
+            for g in raw.as_chunks::<0x18>().0 {
                 let label_type = u32::from_le_bytes(g[0x00..0x04].try_into().unwrap_or_default());
                 let hashes_ptr = u64::from_le_bytes(g[0x08..0x10].try_into().unwrap_or_default()) as usize;
                 let hash_count = u16::from_le_bytes(g[0x10..0x12].try_into().unwrap_or_default());
@@ -2374,8 +2374,8 @@ impl WardrobeCatalogMap {
             if children_ptr != 0 && children_count > 0
                 && let Some(raw_children) = read(children_ptr, children_count * 8)
             {
-                for chunk in raw_children.chunks_exact(8) {
-                    let node_ptr = u64::from_le_bytes(chunk.try_into().unwrap_or_default()) as usize;
+                for chunk in raw_children.as_chunks::<8>().0 {
+                    let node_ptr = u64::from_le_bytes(*chunk) as usize;
                     Self::walk_node(
                         base,
                         item_db,
@@ -2407,7 +2407,7 @@ impl WardrobeCatalogMap {
             return;
         }
         let Some(raw) = read(items_ptr, items_count * 0x18) else { return };
-        for chunk in raw.chunks_exact(0x18) {
+        for chunk in raw.as_chunks::<0x18>().0 {
             let item_hash = u32::from_le_bytes(chunk[0..4].try_into().unwrap_or_default());
             if item_hash == 0 {
                 continue;
@@ -2465,8 +2465,8 @@ impl WardrobeCatalogMap {
         if sub_ptr != 0 && sub_count > 0
             && let Some(raw_sub) = read(sub_ptr, sub_count * 8)
         {
-            for chunk in raw_sub.chunks_exact(8) {
-                let child = u64::from_le_bytes(chunk.try_into().unwrap_or_default()) as usize;
+            for chunk in raw_sub.as_chunks::<8>().0 {
+                let child = u64::from_le_bytes(*chunk) as usize;
                 Self::walk_node(
                     base,
                     item_db,
@@ -2564,7 +2564,7 @@ fn refresh_clothing_catalog(base: usize) -> (usize, usize) {
         {
             total_outfits = count;
             let mut seen = std::collections::HashSet::with_capacity(count);
-            for chunk in raw.chunks_exact(0x50) {
+            for chunk in raw.as_chunks::<0x50>().0 {
                 let hash = u32::from_le_bytes(chunk[0..4].try_into().unwrap_or_default());
                 if hash == 0 || !seen.insert(hash) || filter_opposite_gender(hash) {
                     continue;
@@ -2617,7 +2617,7 @@ fn refresh_clothing_catalog(base: usize) -> (usize, usize) {
             // `parent_hash` whenever `entry + 0x18 == 0` (matching `FUN_143e4ada0`).
             let mut hierarchy: std::collections::HashMap<u32, (u32, u32)> = std::collections::HashMap::with_capacity(count);
             let mut ordered_hashes: Vec<u32> = Vec::with_capacity(count);
-            for chunk in raw.chunks_exact(0x58) {
+            for chunk in raw.as_chunks::<0x58>().0 {
                 let hash = u32::from_le_bytes(chunk[0x00..0x04].try_into().unwrap_or_default());
                 if hash == 0 {
                     continue;
@@ -2767,7 +2767,7 @@ fn cash_packages(base: usize) -> Vec<CashPackage> {
     let Some(all) = read(entries as usize, count as usize * 0x70) else { return Vec::new() };
     let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
     let mut out = Vec::new();
-    for entry in all.chunks_exact(0x70) {
+    for entry in all.as_chunks::<0x70>().0 {
         let id = u32::from_le_bytes(entry[..4].try_into().unwrap_or_default());
         let package = &entry[8..];
         if u16_at(package, 0x20) != 1 || u16_at(package, 0x30) != 0 || u16_at(package, 0x40) != 0 || u16_at(package, 0x50) != 0 {
