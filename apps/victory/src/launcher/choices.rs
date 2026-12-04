@@ -634,6 +634,8 @@ mod tests {
         .collect();
         ours.insert((DRED.into(), "light".into()));
         ours.insert((DRED.into(), "faults".into()));
+        ours.insert(("VICTORY_DUALSENSE".into(), "1".into()));
+        ours.insert(("VICTORY_DUALSHOCK".into(), "1".into()));
         assert_eq!(ours, script());
     }
 
