@@ -1878,38 +1878,6 @@ mod tests {
         }
     }
 
-    /// Decode throughput on synthetic streams (no game data):
-    /// `cargo test --release -p victory-formats bcpack_throughput -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "benchmark"]
-    fn bcpack_throughput() {
-        let t = Tables::parse(&tables()).unwrap();
-        let cases: [(u8, &[u8], usize, usize); 3] = [
-            (1, &[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1, 8),
-            (4, &BC4_LANES, 1, 8),
-            (7, &[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2, 16),
-        ];
-        for (bc, widths, per, block) in cases {
-            // One fragment per lane holds at most 65792 bytes.
-            let blocks = 1 << 14;
-            let records = random_records(widths, per, blocks, bc == 7);
-            let src = stream(widths, per, &records);
-            let mut dst = vec![0u8; blocks * block];
-            decode(bc, &src, &mut dst, &t).unwrap();
-            let runs = 40;
-            let started = std::time::Instant::now();
-            for _ in 0..runs {
-                decode(bc, std::hint::black_box(&src), &mut dst, &t).unwrap();
-            }
-            let secs = started.elapsed().as_secs_f64() / f64::from(runs);
-            println!(
-                "BC{bc}: {blocks} blocks, {:.1} MB out/s, {:.1} ns/block",
-                (blocks * block) as f64 / secs / 1e6,
-                secs * 1e9 / blocks as f64
-            );
-        }
-    }
-
     /// Compares with reference outputs made outside the repository:
     /// `VICTORY_BCPACK_TABLES` (the table file) and `VICTORY_BCPACK_CASES`, a
     /// directory of `<name>.bc<n>` packed chunks with `<name>.out` beside them.

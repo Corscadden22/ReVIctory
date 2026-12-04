@@ -739,30 +739,4 @@ mod tests {
         s.copied(0x3000, 0x3080, 0x100);
         assert_eq!(s.from(0x3000, 0x10), None);
     }
-
-    /// What copies with two sides cost to make (ignored: a measurement for
-    /// `VICTORY_CARD_ALL`): buffers of 64 KiB on the card and in the PC's
-    /// memory.
-    #[test]
-    #[ignore]
-    fn small_buffers_cost() {
-        let Some(host) = super::host() else {
-            return;
-        };
-        const N: usize = 1000;
-        let used = || host.video_memory().map_or(0, |m| m[1] >> 20);
-        let before = used();
-        let t = std::time::Instant::now();
-        let card: Vec<_> = (0..N).map(|_| host.uav_buffer(1 << 16)).collect();
-        let card_us = t.elapsed().as_micros() as f64 / N as f64;
-        let after = used();
-        let t = std::time::Instant::now();
-        let pc: Vec<_> = (0..N).map(|_| host.shared_buffer(1 << 16)).collect();
-        let pc_us = t.elapsed().as_micros() as f64 / N as f64;
-        println!(
-            "{N} buffers of 64 KiB: on the card {card_us:.0} us each, {} MB of its memory; in the PC's memory {pc_us:.0} us each",
-            after.saturating_sub(before)
-        );
-        drop((card, pc));
-    }
 }

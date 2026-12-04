@@ -3229,27 +3229,6 @@ fn put_changed(at: usize, title: &[u8], merged: &[u8]) -> usize {
     written
 }
 
-/// For `crate::land`'s measurement: a piece as [`Shadow::card_merge_relay`]
-/// lands it without `VICTORY_LAND`: `n` bytes at `now`, `held` what the CPU's
-/// side held, both the caller's alone.
-#[cfg(test)]
-pub(crate) fn land_as_before(start: usize, now: usize, held: usize, n: usize, title: &mut Vec<u8>) {
-    // SAFETY: the caller's.
-    let (gpu, held) = unsafe { (std::slice::from_raw_parts(now as *const u8, n), std::slice::from_raw_parts_mut(held as *mut u8, n)) };
-    let Some(first) = first_difference(gpu, held) else {
-        return;
-    };
-    let last = last_difference(gpu, held).unwrap_or(first);
-    let n = last + 1 - first;
-    title.clear();
-    title.resize(n, 0);
-    assert!(crate::host::read_into((start + first) as *const u8, title));
-    let was = title.clone();
-    if merge_piece(&gpu[first..=last], &mut held[first..=last], title) {
-        put_changed(start + first, &was, title);
-    }
-}
-
 #[cfg(test)]
 mod merge_tests {
     use super::{PAGE, PIECE, back_piece, changed_runs, dword_runs, put_changed, word_runs, word_runs_put};
@@ -3392,36 +3371,6 @@ mod merge_tests {
             }
         }
         assert!(dword_runs(0, &title, &title, 0).is_empty());
-    }
-
-    /// The runs hold exactly the bytes that differ: putting them into the
-    /// old bytes gives the new ones, and no run holds an equal byte.
-    /// What looking at a page that did not change costs, against the look
-    /// eight bytes at a time that it was (a frame has some 250 of them, on
-    /// the submitting thread). Run with `--ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn runs_of_equal_pages() {
-        let (a, b) = (vec![7u8; 64 << 10], vec![7u8; 64 << 10]);
-        let eights = || {
-            let (now, was) = (std::hint::black_box(&a), std::hint::black_box(&b));
-            let mut i = 0;
-            while i + 8 <= now.len() && now[i..i + 8] == was[i..i + 8] {
-                i += 8;
-            }
-            std::hint::black_box(i);
-        };
-        let best = |f: &dyn Fn()| {
-            (0..500)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    f();
-                    t.elapsed().as_secs_f64() * 1e6
-                })
-                .fold(f64::MAX, f64::min)
-        };
-        let runs = || drop(std::hint::black_box(changed_runs(std::hint::black_box(&a), std::hint::black_box(&b))));
-        println!("64 KiB that are the same: {:.1} us by eights, {:.1} us now", best(&eights), best(&runs));
     }
 
     #[test]
