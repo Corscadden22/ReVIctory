@@ -103,12 +103,6 @@ impl Sources {
         }
     }
 
-    /// The list may write title memory anywhere.
-    #[allow(dead_code)]
-    pub(super) fn gone(&mut self) {
-        self.0.clear();
-    }
-
     /// The list copies at its place.
     fn copied(&mut self, dst: usize, src: usize, len: usize) {
         self.written(dst, len);
@@ -344,7 +338,7 @@ pub(super) fn read_by_but(runs: &[&HostList], written: &[(usize, usize)], done: 
                     Blocker::Fill { src, len, .. } => (touches(&ranges, src, src + len), 2),
                     Blocker::Texture { at, len } => (touches(&ranges, at, at + len), 3),
                     Blocker::HostRead { from, to } => (touches(&ranges, from, to), 4),
-                    Blocker::Host | Blocker::Run => (false, 0),
+                    Blocker::Host => (false, 0),
                 };
                 #[cfg(feature = "diagnostics")]
                 if read {
@@ -733,8 +727,6 @@ mod tests {
         s.written(0x8020, 4);
         assert_eq!((s.from(0x1000, 0x10), s.from(0x2000, 0x10)), (None, None));
         assert_eq!(s.from(0x1100, 0x10), Some(0x9000));
-        s.gone();
-        assert_eq!(s.from(0x1100, 0x10), None);
         // Onto itself: not kept.
         s.copied(0x3000, 0x3080, 0x100);
         assert_eq!(s.from(0x3000, 0x10), None);

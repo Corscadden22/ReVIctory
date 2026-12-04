@@ -113,9 +113,8 @@ pub enum Cast {
     FpToSi = 4,
     UiToFp = 5,
     SiToFp = 6,
-    // Kept for LLVM bitcode opcode completeness; f32->f16 uses dx.op.legacyF32ToF16
-    // (`f16_result` / `f16_toward_zero`) to match RDNA rounding/overflow semantics.
-    #[allow(dead_code)]
+    // f32->f16 uses dx.op.legacyF32ToF16 (`f16_result` / `f16_toward_zero`)
+    // where RDNA rounding/overflow semantics are required.
     FpTrunc = 7,
     FpExt = 8,
     Bitcast = 11,
@@ -131,7 +130,6 @@ pub mod pred {
     pub const OLE: u8 = 5;
     // Not emitted: the AMD D3D12 driver treats it as UNE, so `v_cmp_lg`
     // lowers as OLT | OGT instead.
-    #[allow(dead_code)]
     pub const ONE: u8 = 6;
     pub const ORD: u8 = 7;
     pub const UNO: u8 = 8;

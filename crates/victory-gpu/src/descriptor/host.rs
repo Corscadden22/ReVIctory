@@ -5899,17 +5899,10 @@ impl HostHeap {
         self.mirror_inner(index, handle, for_draw, true, false)
     }
 
-    /// [`HostHeap::mirror`] for a draw-table read in `frame`: avoids the
-    /// insert-then-remove double lock on `TextureQueue` without pre-stamping
-    /// `tabled` (so `tabled_in` still removes any already-queued slot).
-    #[allow(dead_code)]
-    pub(crate) fn mirror_for_table(&self, index: u32, handle: u64, _frame: u64) -> Option<View> {
-        self.mirror_inner(index, handle, true, true, true)
-    }
-
-    /// Like [`HostHeap::mirror_for_table`], lending `&View` to `f` directly on
-    /// `MirrorCache` hits so hot direct-table buffer slots skip cloning the
-    /// 128-byte `View` enum (~53k slots/frame).
+    /// [`HostHeap::mirror`] for a draw-table read in `frame`, lending `&View`
+    /// to `f` directly on `MirrorCache` hits so hot direct-table buffer slots
+    /// skip cloning the 128-byte `View` enum (~53k slots/frame) and avoid the
+    /// insert-then-remove double lock on `TextureQueue`.
     pub(crate) fn mirror_for_table_with(&self, index: u32, handle: u64, _frame: u64, f: impl FnOnce(&View)) {
         if index >= self.count {
             let _ = self.mirror_inner(index, handle, true, true, true);

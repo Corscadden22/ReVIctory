@@ -76,9 +76,6 @@
 
 use crate::frame_rate::Patched;
 
-/// Sizes the title natively lists in its built-in mode table (+0x615c0c0).
-pub const MODES: [(u32, u32); 5] = [(1280, 720), (1664, 936), (1920, 1080), (2560, 1440), (3840, 2160)];
-
 /// Stock modes left untouched when slot 1 (`1664x936`) is repurposed for a
 /// custom or ultrawide resolution.
 const KEPT_STOCK_MODES: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];

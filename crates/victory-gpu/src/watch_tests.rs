@@ -1607,8 +1607,7 @@ mod many_askers_tests {
                         let to = page + 1 + next((PAGES - page).min(3));
                         // Written through one view, asked about at another.
                         let (through, asked) = (all[next(VIEWS)], next(VIEWS));
-                        #[allow(unused_assignments)]
-                        let mut how = 0;
+                        let how: usize;
                         let (at, last) = (all[asked], &mut last[asked]);
                         if next(4) != 0 {
                             // As in the test above, or after a word of ours,
@@ -1632,7 +1631,7 @@ mod many_askers_tests {
                                 continue;
                             }
                             let reading = (next(3) == 0).then(super::title_memory_reading);
-                            how = usize::from(reading.is_some());
+                            let mut h = usize::from(reading.is_some());
                             let beside = reading.as_ref().and_then(|_| crate::inplace::beside(word, 8));
                             if let Some(to) = beside {
                                 unsafe { (to as *mut u64).write_volatile(2) };
@@ -1640,13 +1639,14 @@ mod many_askers_tests {
                                 past.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 assert_eq!(unsafe { (word as *const u64).read_volatile() }, 2, "put elsewhere");
                             } else {
-                                how += 2;
+                                h += 2;
                                 if next(4) == 0 {
                                     super::writing(word, 8);
-                                    how += 4;
+                                    h += 4;
                                 }
                                 unsafe { (word as *mut u64).write_volatile(1) };
                             }
+                            how = h;
                         } else {
                             // Nothing written: what is asked counts as before.
                             by_bits.fetch_add(

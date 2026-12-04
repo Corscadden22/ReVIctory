@@ -957,9 +957,8 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         let a = Arc::new(1u32);
         assert!(batch.texture_due(&a));
         assert!(!batch.texture_due(&a));
-        // A copy into title memory or work that may write it may have
-        // changed the texture's memory.
-        batch.title_written();
+        // A copy into title memory may have changed the texture's memory.
+        batch.title_written_range(0x1000, 64);
         assert!(batch.texture_due(&a));
         assert!(!batch.texture_due(&a));
         // A fresh submission starts over.
