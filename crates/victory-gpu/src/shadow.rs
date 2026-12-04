@@ -381,7 +381,7 @@ fn by_address_share() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|p| (1..=100).contains(p))
-            .unwrap_or(97)
+            .unwrap_or_else(crate::vram::target_percent)
     })
 }
 
@@ -442,13 +442,24 @@ pub(crate) fn card_room_kept() -> u64 {
     if !card_room_kept_on() || !cards() {
         return 0;
     }
-    // Not more than such copies came to in any session, whatever they may
-    // come to: on a card of 24 GB a quarter of its budget was kept for them,
-    // 5 GB that never came (941 MB in 97 copies after fifteen minutes), and
-    // no texture was made any more with 5 GB of the card free (session
-    // play-1125-0127: 1,453 passes refused, the ground and people black).
     const SEEN: u64 = 1 << 30;
-    card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
+    const SETTLE_MS: u64 = 10_000;
+    const SETTLED: u64 = 64 << 20;
+    let most = card_limits().1.min(SEEN);
+    let taken = CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed);
+    let left = most.saturating_sub(taken);
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if taken >= most / 4 || crate::frame::current() >= 300 {
+        let since = match SINCE.compare_exchange(0, now + 1, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => now + 1,
+            Err(was) => was,
+        };
+        if now >= since.saturating_sub(1) + SETTLE_MS {
+            return left.min(SETTLED);
+        }
+    }
+    left
 }
 
 /// The copies in the card's memory.
@@ -656,13 +667,17 @@ fn window_card_for(size: u64) -> Option<(ID3D12Resource, bool, bool)> {
 ///
 /// Windows go there while a fifth of the card's budget is free, as with
 /// [`window_room_for`], which this comes before.
-/// Caps ReBAR mapped-window budget by dedicated VRAM under NVIDIA compatibility
-/// mode so 8–12 GiB GeForce cards do not push WDDM VidMM over budget.
-fn capped_mapped_most(asked_mb: u64, vram_mb: u64, nvidia_mode: bool) -> u64 {
-    let mb = if nvidia_mode && vram_mb > 0 {
+/// Caps ReBAR mapped-window budget by dedicated VRAM across all vendors so
+/// 8–16 GiB cards do not over-commit local VRAM to stale loose windows.
+fn capped_mapped_most(asked_mb: u64, vram_mb: u64, _nvidia_mode: bool) -> u64 {
+    let mb = if vram_mb > 0 {
         if vram_mb <= 8 * 1024 {
             0
+        } else if vram_mb <= 10 * 1024 {
+            asked_mb.min(256)
         } else if vram_mb <= 12 * 1024 {
+            asked_mb.min(384)
+        } else if vram_mb <= 16 * 1024 {
             asked_mb.min(512)
         } else {
             asked_mb
@@ -761,8 +776,8 @@ fn give_mapped_card_buffer(buffer: ID3D12Resource, data: *mut u8, size: u64) {
 /// stalls per frame.
 static EXACT_SPARE: Mutex<MappedSpare> = Mutex::new(MappedSpare { kept: Vec::new(), bytes: 0 });
 const EXACT_SPARE_MAX_ONE: u64 = 4 << 20;
-const EXACT_SPARE_MOST: u64 = 384 << 20;
-const EXACT_SPARE_MOST_LIMITED: u64 = 128 << 20;
+const EXACT_SPARE_MOST: u64 = 96 << 20;
+const EXACT_SPARE_MOST_LIMITED: u64 = 48 << 20;
 
 fn exact_spare_most(limited: bool) -> u64 {
     if limited { EXACT_SPARE_MOST_LIMITED } else { EXACT_SPARE_MOST }
@@ -4092,29 +4107,22 @@ fn trimmed(start: u64, len: u64, low: u64, end: u64, unsized_ask: bool) -> [u64;
 
 /// With more than this many bytes of windows, those unused for
 /// [`window_idle_s`] go.
-pub(crate) const WINDOWS_MANY: u64 = 3584 << 20;
+pub(crate) const WINDOWS_MANY: u64 = 1024 << 20;
 
 /// How long a window must have been unused to go while there are more than
-/// [`WINDOWS_MANY`] bytes of them, in seconds (`VICTORY_WINDOW_IDLE_S`, 60;
-/// 0: by free memory alone, as before). With 12 GB of the PC's memory free
-/// nothing went for five minutes: in the four of
-/// play-20261128-164643-fast-softpages none of 1,815 windows (8,368 MB) did.
+/// [`WINDOWS_MANY`] bytes of them, in seconds (`VICTORY_WINDOW_IDLE_S`, 15;
+/// 0: by free memory alone).
 pub(crate) fn window_idle_s() -> u64 {
     static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("VICTORY_WINDOW_IDLE_S").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(60))
+    *S.get_or_init(|| {
+        let default = if crate::residency::limited_host_ram() { 8 } else { 15 };
+        std::env::var("VICTORY_WINDOW_IDLE_S").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    })
 }
 
-/// What [`window_idle_s`] lets go is bounded. A window asked for again is
-/// made on the thread that asks (a draw's): a buffer made, 1 to 3 ms, and up
-/// to [`WINDOW`] copied from title memory, about half a millisecond; and
-/// each letting go makes the threads' remembered windows ask the map anew.
-/// So at most this many go at a time, this far apart; and when more than
-/// [`RETAKEN_MOST`] of them were asked for again within ten seconds (the
-/// player went back to where they are used), none goes for a minute. Going
-/// back costs at worst the making of what was let go until then.
-const WINDOWS_A_TURN: usize = 32;
-const WINDOWS_TURN_MS: u64 = 2_000;
-const RETAKEN_MOST: usize = 8;
+const WINDOWS_A_TURN: usize = 128;
+const WINDOWS_TURN_MS: u64 = 1_000;
+const RETAKEN_MOST: usize = 16;
 
 /// The windows [`window_idle_s`] let go, when each did (ms), and when such
 /// were asked for again lately; until when none goes.
@@ -4223,24 +4231,23 @@ fn window_victims(entries: &[(u64, u64, usize)], keep: u64) -> Vec<usize> {
     out
 }
 
-/// Under `VICTORY_NVIDIA`, once VRAM window allocations (`ReBAR` or `card`
-/// windows) reach 75% of their cap, evicts unused VRAM windows after 5 s so
-/// dead windows from earlier areas do not pin VRAM window slots and force
-/// newly streamed areas onto PCIe system RAM (`L0`). Off when `VICTORY_NVIDIA`
-/// is disabled.
+/// Once VRAM window allocations (`ReBAR` or `card` windows) reach 75% of
+/// their cap (or local VRAM is over `vram::target_percent()`), evicts unused
+/// VRAM windows after 5 s across all vendors so dead windows from earlier
+/// areas do not pin local VRAM.
 fn vram_window_idle_ms(
-    nvidia_mode: bool,
+    _nvidia_mode: bool,
     mapped_used: u64,
     mapped_most: u64,
     card_used: u64,
     card_most: u64,
 ) -> Option<u64> {
-    if !nvidia_mode {
-        return None;
-    }
     let mapped_busy = mapped_most > 0 && mapped_used >= mapped_most * 3 / 4;
     let card_busy = card_most > 0 && card_used >= card_most * 3 / 4;
-    (mapped_busy || card_busy).then_some(5_000)
+    let over_vram = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .is_some_and(|[budget, used, ..]| budget > 0 && u128::from(used) * 100 >= u128::from(budget) * u128::from(crate::vram::target_percent()));
+    (mapped_busy || card_busy || (over_vram && (mapped_used > 0 || card_used > 0))).then_some(5_000)
 }
 
 /// Kept between sweeps so one sample near a watermark does not toggle the
@@ -4313,12 +4320,8 @@ pub(crate) fn let_go_idle() {
         idle_ms = by_ram;
     }
     let ruled = ruled && idle_ms < by_ram;
-    if keep < u64::MAX
-        || ((crate::residency::limited_host_ram() || crate::residency::pressured() || crate::commit::low())
-            && ruled
-            && loose_bytes > WINDOWS_MANY + (1 << 30))
-    {
-        flush_caches(30_000);
+    if keep < u64::MAX || (ruled && loose_bytes > WINDOWS_MANY) {
+        flush_caches(10_000);
     }
     let vram_idle = vram_window_idle_ms(
         victory_shader::emit::nvidia_mode(),
@@ -4329,6 +4332,47 @@ pub(crate) fn let_go_idle() {
     );
     if vram_idle.is_some() {
         flush_caches(5_000);
+    }
+    // Unpin stale descriptor-heap slots (`HostHeap::kept`) holding idle loose
+    // windows that no list or bindless pass has touched recently: `unmake`
+    // writes a null descriptor and retires the old resource safely, allowing
+    // the next sweep to free multi-GB dead window buffers.
+    if loose_bytes > WINDOWS_MANY || vram_idle.is_some() {
+        static UNPIN_AT: AtomicU64 = AtomicU64::new(0);
+        let now = crate::host::now_ms();
+        let last = UNPIN_AT.load(Ordering::Relaxed);
+        if now >= last + 3_000 && UNPIN_AT.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            let unpin_ms = idle_ms.max(15_000);
+            let targets: std::collections::HashSet<usize> = {
+                use windows::core::Interface;
+                let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+                let mut set = std::collections::HashSet::new();
+                for (key, s) in map.iter() {
+                    if !own_key(key, s) {
+                        continue;
+                    }
+                    let wait = if s.mapped || s.card.is_some() {
+                        vram_idle.map_or(unpin_ms, |v| unpin_ms.min(v.max(10_000)))
+                    } else {
+                        unpin_ms
+                    };
+                    if !crate::host::long_ago(s.used.load(Ordering::Relaxed), wait, IDLE_FRAMES) {
+                        continue;
+                    }
+                    let keys = if window_reuse() { keys_of(&map, s).len() } else { 1 };
+                    if Arc::strong_count(s) == keys && crate::host::references(&s.buffer) > 1 {
+                        set.insert(s.buffer.as_raw() as usize);
+                        if set.len() >= 256 {
+                            break;
+                        }
+                    }
+                }
+                set
+            };
+            if !targets.is_empty() {
+                crate::descriptor::unpin_idle_buffers(&targets);
+            }
+        }
     }
     // First check under a shared read lock whether any window is even
     // eligible to be let go; in steady state none is, so avoiding
@@ -7810,7 +7854,8 @@ fn window() -> u64 {
 }
 
 /// The window grid in bytes for a setting in KiB: a power of two from
-/// 64 KiB to 4 MiB, 4 MiB for anything else.
+/// 64 KiB to 4 MiB, 4 MiB by default (avoids overlapping sized/unsized
+/// windows in the same 4 MiB cell).
 fn grid(kb: Option<u64>) -> u64 {
     match kb {
         Some(kb) if kb.is_power_of_two() && (64..=4096).contains(&kb) => kb << 10,
@@ -7943,7 +7988,13 @@ fn by_address_budget(host: &crate::host::Host, len: u64) -> Option<&'static Atom
     static USED: AtomicU64 = AtomicU64::new(0);
     let most = *MOST.get_or_init(|| {
         let mb = std::env::var("VICTORY_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
-        mb.unwrap_or(4096) << 20
+        let default_mb = match crate::host::dedicated_vram_mb() {
+            1..=8192 => 512,
+            8193..=12288 => 1536,
+            12289..=16384 => 2048,
+            _ => 4096,
+        };
+        mb.unwrap_or(default_mb) << 20
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * by_address_share());
     if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
@@ -8748,15 +8799,15 @@ mod window_tests {
         assert_eq!(window_idle_ms(300_000, 8_368 << 20, 0), 300_000);
         // A turn at a time; what comes back stops it for a minute.
         let mut ruled = super::Ruled::default();
-        assert!(ruled.turn(1_000) && !ruled.turn(2_999) && ruled.turn(3_000));
-        ruled.gone.extend((0..20).map(|i| ((i, 1), 3_000)));
-        assert!(!ruled.made((99, 1), 4_000), "never let go");
-        assert!((0..8).all(|i| ruled.made((i, 1), 4_000)));
-        assert!(!ruled.made((0, 1), 4_000), "once");
-        assert!(ruled.turn(5_000), "eight are borne");
-        assert!(ruled.made((8, 1), 14_001) && ruled.turn(15_000), "those of ten seconds ago do not count");
-        assert!((9..17).all(|i| ruled.made((i, 1), 14_002)));
-        assert!(!ruled.turn(74_001) && ruled.turn(74_002));
+        assert!(ruled.turn(1_000) && !ruled.turn(1_999) && ruled.turn(2_000));
+        ruled.gone.extend((0..35).map(|i| ((i, 1), 2_000)));
+        assert!(!ruled.made((99, 1), 3_000), "never let go");
+        assert!((0..16).all(|i| ruled.made((i, 1), 3_000)));
+        assert!(!ruled.made((0, 1), 3_000), "once");
+        assert!(ruled.turn(4_000), "sixteen are borne");
+        assert!(ruled.made((16, 1), 13_001) && ruled.turn(14_000), "those of ten seconds ago do not count");
+        assert!((17..33).all(|i| ruled.made((i, 1), 13_002)));
+        assert!(!ruled.turn(73_001) && ruled.turn(73_002));
     }
 
     /// A tail runs from the ask's page to the end of its 4 MiB cell, and an
@@ -8983,12 +9034,14 @@ mod held_tests {
     }
 
     #[test]
-    fn nvidia_mode_caps_rebar_windows_by_vram() {
-        assert_eq!(super::capped_mapped_most(1024, 8 * 1024, false), 1024 << 20);
+    fn rebar_windows_cap_by_vram_for_all_vendors() {
+        assert_eq!(super::capped_mapped_most(1024, 8 * 1024, false), 0);
         assert_eq!(super::capped_mapped_most(1024, 8 * 1024, true), 0);
-        assert_eq!(super::capped_mapped_most(1024, 12 * 1024, true), 512 << 20);
+        assert_eq!(super::capped_mapped_most(1024, 10 * 1024, false), 256 << 20);
+        assert_eq!(super::capped_mapped_most(1024, 12 * 1024, true), 384 << 20);
         assert_eq!(super::capped_mapped_most(128, 12 * 1024, true), 128 << 20);
-        assert_eq!(super::capped_mapped_most(1024, 16 * 1024, true), 1024 << 20);
+        assert_eq!(super::capped_mapped_most(1024, 16 * 1024, false), 512 << 20);
+        assert_eq!(super::capped_mapped_most(1024, 24 * 1024, true), 1024 << 20);
         assert_eq!(super::capped_mapped_most(0, 16 * 1024, true), 0);
     }
 
@@ -9018,9 +9071,9 @@ mod held_tests {
     }
 
     #[test]
-    fn nvidia_mode_evicts_idle_vram_windows_when_cap_is_busy() {
+    fn idle_vram_windows_evict_when_cap_is_busy_for_all_vendors() {
         const MIB: u64 = 1 << 20;
-        assert_eq!(super::vram_window_idle_ms(false, 512 * MIB, 512 * MIB, 1024 * MIB, 1024 * MIB), None);
+        assert_eq!(super::vram_window_idle_ms(false, 512 * MIB, 512 * MIB, 1024 * MIB, 1024 * MIB), Some(5_000));
         assert_eq!(super::vram_window_idle_ms(true, 100 * MIB, 512 * MIB, 200 * MIB, 1024 * MIB), None);
         assert_eq!(super::vram_window_idle_ms(true, 400 * MIB, 512 * MIB, 0, 1024 * MIB), Some(5_000));
         assert_eq!(super::vram_window_idle_ms(true, 0, 512 * MIB, 800 * MIB, 1024 * MIB), Some(5_000));

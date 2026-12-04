@@ -503,6 +503,37 @@ pub fn run(
     // without it): more batches in its ring, bigger texture job lists.
     #[cfg(windows)]
     if execute {
+        // Auto-scale the title's own texture level pool by dedicated GPU VRAM
+        // when the user has not explicitly set `VICTORY_TITLE_TEX_POOL_MB`,
+        // keeping lower-VRAM cards (8-12 GB) out of WDDM paging and trimming
+        // unnecessary RAM/VRAM over-allocation on 16 GB cards too.
+        if std::env::var_os("VICTORY_TITLE_TEX_POOL_MB").is_none() {
+            let vram_mb = victory_hle::dedicated_vram_mb();
+            let mut auto_pool_mb: Option<u32> = match vram_mb {
+                1..=8192 => Some(1536),
+                8193..=10240 => Some(2048),
+                10241..=12288 => Some(2560),
+                12289..=16896 => Some(3600),
+                _ => None,
+            };
+            // On PCs with <= 16 GiB physical RAM, also cap the title texture
+            // pool to 2,048 MB so CPU working set + WDDM commit stay safe.
+            if let Some(ram_mb) = total_ram_mb()
+                && ram_mb <= 17_408
+            {
+                auto_pool_mb = Some(auto_pool_mb.map_or(2048, |mb| mb.min(2048)));
+            }
+            if let Some(mb) = auto_pool_mb {
+                // SAFETY: set once on the main startup thread before the title
+                // begins executing or spawning worker threads.
+                unsafe { std::env::set_var("VICTORY_TITLE_TEX_POOL_MB", mb.to_string()) };
+                tracing::info!(
+                    vram_mb,
+                    title_tex_pool_mb = mb,
+                    "auto-scaled title texture level pool to GPU VRAM / host RAM tier"
+                );
+            }
+        }
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::stream_limits::apply_asked(image.base(), size) };
@@ -1010,6 +1041,16 @@ mod cpu_check_tests {
     fn skip_env_var_bypasses_missing_avx2() {
         assert!(check_cpu_features_with(false, Some("1")).is_ok());
     }
+}
+
+#[cfg(windows)]
+fn total_ram_mb() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain zeroed POD struct sized by `dwLength`.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: valid mutable pointer to initialized `MEMORYSTATUSEX`.
+    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullTotalPhys >> 20)
 }
 
 #[cfg(not(windows))]
