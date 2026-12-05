@@ -1166,10 +1166,11 @@ pub(crate) fn digest(bytes: &[u8]) -> Digest {
             *lane = fold(a ^ K[4 + i], b ^ *lane).wrapping_add(a.rotate_left(23) ^ lane.rotate_left(41)) ^ b;
         }
     };
-    let (blocks, rest) = bytes.as_chunks::<64>();
-    for block in blocks {
-        step(block);
+    let mut blocks = bytes.chunks_exact(64);
+    for block in &mut blocks {
+        step(block.try_into().unwrap_or(&[0; 64]));
     }
+    let rest = blocks.remainder();
     let mut last = [0u8; 64];
     last[..rest.len()].copy_from_slice(rest);
     step(&last);

@@ -121,15 +121,14 @@ pub fn asked_output() -> Option<(u32, u32)> {
     if trimmed.eq_ignore_ascii_case("native") || trimmed.eq_ignore_ascii_case("auto") {
         let size = primary_monitor_size();
         if size.is_none() {
-            tracing::warn!(spec, "VICTORY_OUTPUT: could not query primary monitor size");
+            eprintln!("VIctory: VICTORY_OUTPUT={spec}: could not query primary monitor size");
         }
         return size;
     }
     let size = parse_output(trimmed);
     if size.is_none() {
-        tracing::warn!(
-            spec,
-            "VICTORY_OUTPUT: expected WxH (even dimensions in 640x360..=7680x4320, e.g. 2560x1440, 3440x1440) or native"
+        eprintln!(
+            "VIctory: VICTORY_OUTPUT={spec}: expected WxH (even dimensions in 640x360..=7680x4320, e.g. 2560x1440, 3440x1440) or native"
         );
     }
     size
@@ -160,7 +159,7 @@ pub fn asked_render_scale() -> Option<f32> {
     let spec = std::env::var("VICTORY_RENDER_SCALE").ok()?;
     let scale = parse_render_scale(&spec);
     if scale.is_none() {
-        tracing::warn!(spec, "VICTORY_RENDER_SCALE: expected 0.5 to 1.0");
+        eprintln!("VIctory: VICTORY_RENDER_SCALE={spec}: expected 0.5 to 1.0");
     }
     scale
 }
@@ -175,7 +174,7 @@ pub fn asked_ffx_scale() -> Option<f32> {
     let spec = std::env::var("VICTORY_FFX_SCALE").ok()?;
     let scale = parse_render_scale(&spec);
     if scale.is_none() {
-        tracing::warn!(spec, "VICTORY_FFX_SCALE: expected 0.5 to 1.0");
+        eprintln!("VIctory: VICTORY_FFX_SCALE={spec}: expected 0.5 to 1.0");
     }
     scale
 }
@@ -185,7 +184,7 @@ pub fn asked_upscaler() -> Option<u32> {
     let spec = std::env::var("VICTORY_UPSCALER").ok()?;
     let kind = spec.trim().parse::<u32>().ok().filter(|k| matches!(k, 6 | 7));
     if kind.is_none() {
-        tracing::warn!(spec, "VICTORY_UPSCALER: expected 6 (the title's own) or 7 (FidelityFX)");
+        eprintln!("VIctory: VICTORY_UPSCALER={spec}: expected 6 (the title's own) or 7 (FidelityFX)");
     }
     kind
 }
@@ -1037,6 +1036,7 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
             Patched::Differs => tracing::warn!(site = %offset, what = site.what, "resolution: not patched, the title's bytes there are not the ones expected (another build?)"),
             Patched::Failed(why) => tracing::warn!(site = %offset, what = site.what, why, "resolution: not patched"),
         }
+        println!("resolution: {} ({value}) at title+{offset}: {done:?}", site.what);
     }
 }
 

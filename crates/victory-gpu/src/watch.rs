@@ -1450,10 +1450,6 @@ fn ask_once_held(ranges: &[(usize, usize)]) {
         ahead.extend(a);
         written.extend(w);
     }
-    commit_ahead_written(written, ahead);
-}
-
-fn commit_ahead_written(written: Vec<(usize, u16)>, ahead: Vec<(usize, usize)>) {
     note_hot(&written);
     if port_journal() {
         let now = note_shared(&written);
@@ -1505,7 +1501,23 @@ fn ask_rest(ranges: &[(usize, usize)], held: bool) {
             ahead.push((first, last));
         }
     }
-    commit_ahead_written(written, ahead);
+    note_hot(&written);
+    if port_journal() {
+        let now = note_shared(&written);
+        let mut j = journal_mut();
+        j.ahead_asked = now;
+        j.kept = !ahead.is_empty();
+        j.ahead.set(ahead);
+        return;
+    }
+    let mut j = journal_mut();
+    let now = next_asking();
+    j.ahead_asked = now;
+    for (page, parts) in written {
+        j.notes.note(page, parts, now);
+    }
+    j.kept = !ahead.is_empty();
+    j.ahead.set(ahead);
 }
 
 /// Like [`ask_run`], also asking singleton pieces so [`ask_once`] completes

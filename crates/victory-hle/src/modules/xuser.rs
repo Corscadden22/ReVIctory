@@ -433,9 +433,11 @@ extern "system" fn add_provider(op: u32, data: *const ProviderData) -> HRESULT {
                 victory_gpu::overlay::picker::cancel();
             }
         }
-        CLEANUP if !ctx_ptr.is_null() => {
-            // SAFETY: matches `Arc::into_raw` in `add_async`.
-            drop(unsafe { Arc::from_raw(ctx_ptr) });
+        CLEANUP => {
+            if !ctx_ptr.is_null() {
+                // SAFETY: matches `Arc::into_raw` in `add_async`.
+                drop(unsafe { Arc::from_raw(ctx_ptr) });
+            }
         }
         _ => {}
     }

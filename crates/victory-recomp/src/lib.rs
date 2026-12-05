@@ -575,11 +575,15 @@ pub unsafe fn apply_with_config(
         applied.tables_active = primary_ok;
         applied.persistent_replaced = persistent;
         if primary_ok {
+            println!(
+                "surgical recomp [tables]: graphics + compute table fillers replaced in Rust ({persistent} of 3 persistent copiers, skip_same={})",
+                cfg.skip_same
+            );
             tracing::info!(
                 persistent,
                 skip_same = cfg.skip_same,
                 marks = marks_addr != 0,
-                "surgical recomp [tables]: graphics + compute table fillers replaced in Rust ({persistent} of 3 persistent copiers)"
+                "surgical recomp [tables]: active"
             );
         } else {
             tracing::warn!("surgical recomp [tables]: prologue verification failed; falling back to descriptor_sites");
@@ -591,12 +595,10 @@ pub unsafe fn apply_with_config(
         applied.ring_replaced = replaced;
         applied.ring_entries_owned = entries_owned;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                entries_owned,
-                cbv_min_align,
-                "surgical recomp [ring]: {replaced} of 4 constant-ring functions replaced in Rust"
+            println!(
+                "surgical recomp [ring]: {replaced} of 4 constant-ring functions replaced in Rust (min_align={cbv_min_align})"
             );
+            tracing::info!(replaced, entries_owned, cbv_min_align, "surgical recomp [ring]: active");
         } else {
             tracing::warn!("surgical recomp [ring]: prologue verification failed; leaving title ring untouched");
         }
@@ -607,10 +609,11 @@ pub unsafe fn apply_with_config(
         applied.mem_active = mem_ok;
         applied.readback_mode = if mem_ok { cfg.readback } else { 0 };
         if mem_ok {
-            tracing::info!(
-                mode = cfg.readback,
-                "surgical recomp [mem]: Heap 0/2 resource alloc + free replaced in Rust"
+            println!(
+                "surgical recomp [mem]: Heap 0/2 resource alloc + free replaced in Rust (readback mode={})",
+                cfg.readback
             );
+            tracing::info!(mode = cfg.readback, "surgical recomp [mem]: active");
         } else {
             tracing::warn!("surgical recomp [mem]: prologue verification failed; readback classification off");
         }
@@ -620,10 +623,8 @@ pub unsafe fn apply_with_config(
         let replaced = unsafe { sync::apply(base, size, &mut pool) };
         applied.sync_replaced = replaced;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                "surgical recomp [sync]: {replaced} of 5 lock/MPMC/streaming-bit functions replaced in Rust"
-            );
+            println!("surgical recomp [sync]: {replaced} of 5 lock/MPMC/streaming-bit functions replaced in Rust");
+            tracing::info!(replaced, "surgical recomp [sync]: active");
         }
     }
     if cfg.render {
@@ -631,10 +632,8 @@ pub unsafe fn apply_with_config(
         let replaced = unsafe { render::apply(base, size, &mut pool) };
         applied.render_replaced = replaced;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                "surgical recomp [render]: {replaced} of 8 render-thread binding/clear/indirect functions replaced in Rust"
-            );
+            println!("surgical recomp [render]: {replaced} of 8 render-thread binding/clear/indirect functions replaced in Rust");
+            tracing::info!(replaced, "surgical recomp [render]: active");
         }
     }
     if cfg.lookup {
@@ -642,10 +641,8 @@ pub unsafe fn apply_with_config(
         let replaced = unsafe { lookup::apply(base, size, &mut pool) };
         applied.lookup_replaced = replaced;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                "surgical recomp [lookup]: {replaced} of 2 hot lookup functions replaced in Rust"
-            );
+            println!("surgical recomp [lookup]: {replaced} of 2 hot lookup functions replaced in Rust");
+            tracing::info!(replaced, "surgical recomp [lookup]: active");
         }
     }
     if cfg.alloc {
@@ -653,10 +650,8 @@ pub unsafe fn apply_with_config(
         let replaced = unsafe { alloc::apply(base, size, &mut pool) };
         applied.alloc_replaced = replaced;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                "surgical recomp [alloc]: {replaced} of 3 LCM-bump & relative-align functions replaced in Rust"
-            );
+            println!("surgical recomp [alloc]: {replaced} of 3 LCM-bump & relative-align functions replaced in Rust");
+            tracing::info!(replaced, "surgical recomp [alloc]: active");
         }
     }
     if cfg.lod {
@@ -664,10 +659,8 @@ pub unsafe fn apply_with_config(
         let replaced = unsafe { lod::apply(base, size, &mut pool) };
         applied.lod_replaced = replaced;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                "surgical recomp [lod]: {replaced} of 2 LOD scale & multiplier functions replaced in Rust"
-            );
+            println!("surgical recomp [lod]: {replaced} of 2 LOD scale & multiplier functions replaced in Rust");
+            tracing::info!(replaced, "surgical recomp [lod]: active");
         }
     }
     if cfg.spatial {
@@ -675,10 +668,8 @@ pub unsafe fn apply_with_config(
         let replaced = unsafe { spatial::apply(base, size, &mut pool) };
         applied.spatial_replaced = replaced;
         if replaced > 0 {
-            tracing::info!(
-                replaced,
-                "surgical recomp [spatial]: {replaced} of 1 SIMD spatial culling kernel replaced in Rust"
-            );
+            println!("surgical recomp [spatial]: {replaced} of 1 SIMD spatial culling kernel replaced in Rust");
+            tracing::info!(replaced, "surgical recomp [spatial]: active");
         }
     }
     applied
