@@ -211,7 +211,7 @@ in the `F1` menu).
 | `-DlssFrameGen` (`-DlssFgMult 2\|3\|4`) | NVIDIA DLSS Frame Generation + Reflex (2x RTX 40+, 3x/4x MFG RTX 50+) |
 | `-DualSense` / `-DualShock` | Enable PS5 DualSense triggers, light bar & USB haptics (`-DualSense`) or DualShock 4 light bar (`-DualShock`) |
 | `-Console series-x\|series-s` | Console model reported to the title (Series S caps output at 1920×1080 and supports PC FSR/FG) |
-| `-Borderless` | Borderless fullscreen window |
+| `-Borderless` | Borderless fullscreen window at launch (`F12` toggles it at runtime) |
 | `-SkipIntro` | Skip only the 4K startup intro movie (keeps in-game cutscenes, TVs, and menus) |
 | `-RayTracing` | Enable the title's ray-traced lighting, reflections, and GI |
 | `-NoSoftPages` | Fallback to the legacy non-soft-page-table streaming path |
@@ -254,6 +254,13 @@ Useful `-More` overrides:
 | `VICTORY_D3D12_ADAPTER = 'NVIDIA'` | Select a GPU by index or name substring on multi-GPU systems |
 | `VICTORY_EXIT_GAME = '0'` | Leave the pause menu's **Exit** item to the title (a console reloads the last save); unset, **Exit Game** quits to the desktop instead |
 | `VICTORY_OWNED = '9PN4LLBR8RCH'` | Add-ons you own on your console account (comma-separated store ids) get a valid licence: only the ids listed are granted, and every id the game asks about is logged once (`9PN4LLBR8RCH` is the Ultimate Edition Upgrade) |
+
+**Borderless at runtime:** `F12` switches the game's window to borderless fullscreen over
+the monitor it is on, and back to the style and position it had before; the title never
+sees the key. `F11` is the diagnostics build's single-frame recorder, so it is not the
+default. `VICTORY_BORDERLESS_KEY` rebinds the toggle (`f11`, `alt+enter`, `ctrl+f9`,
+`space`, ...; `off` disables it); `-Borderless` still sets the window borderless from the
+start.
 
 ---
 
