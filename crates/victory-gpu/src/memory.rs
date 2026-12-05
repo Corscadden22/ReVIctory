@@ -40,7 +40,12 @@
 //! - the page of each pair of root constants that is a title address and of
 //!   each root constant that is one in 256-byte units;
 //! - the first page of every structure a list's upload memory names
-//!   (a top-level build's instances).
+//!   (a top-level build's instances);
+//! - what a rehydration reads through pointers no dispatch argument shows:
+//!   the vertices, indices and transform of each geometry, from the
+//!   descriptions the title gives the builder when it asks for the
+//!   rehydration ([`ready_ahead`], `victory_hle::bvh_probe`). A structure is
+//!   rehydrated once: what it read as 0 stays in it for the rest of the run.
 //!
 //! **What comes back to title memory**: what the builder stores in title
 //! buffers of at most [`BACK`] bytes it names (the sizes the title reads to
@@ -1626,6 +1631,36 @@ fn merge(title: &[u8; PIECE], ours: &mut [u8], never: bool) -> usize {
 /// module), every numbered copy
 /// has its view in `heap`'s run and is brought up to date when `list` is
 /// submitted. None if the host cannot hold it; the draw is then dropped.
+/// Makes ready the title memory of `ranges` (address, length): what a
+/// rehydration the title asks for will read (see the module). The pages
+/// given a copy here. On unless `VICTORY_BVH_REHYDRATE_PREPARE=0`.
+pub fn ready_ahead(ranges: &[(u64, u64)]) -> usize {
+    if !crate::toggled!("VICTORY_BVH_REHYDRATE_PREPARE") {
+        return 0;
+    }
+    let mut guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Memory::new();
+    }
+    let Some(m) = guard.as_mut() else { return 0 };
+    let mut made = 0;
+    for &(address, len) in ranges {
+        if address == 0 || len == 0 {
+            continue;
+        }
+        while m.free.len() < spare_pages()
+            && m.pages.len() + m.free.len() < most_pages()
+            && m.another()
+        {}
+        let pages = address / PAGE..=(address + len - 1) / PAGE;
+        let missing = |m: &Memory| pages.clone().filter(|&p| m.copy_of(p).is_none()).count();
+        let before = missing(m);
+        m.ready(address, len);
+        made += before - missing(m);
+    }
+    made
+}
+
 pub(crate) fn ready(
     list: &HostList,
     heap: &HostHeap,
