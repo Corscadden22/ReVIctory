@@ -373,7 +373,7 @@ pub(super) struct Panel {
     failed: bool,
     /// The last frame's meshes, at that scale and for that size.
     primitives: Vec<ClippedPrimitive>,
-    drawn_for: (f32, (u32, u32), bool, bool, bool, bool, bool, bool),
+    drawn_for: (f32, (u32, u32), bool, bool, bool, bool, bool, Option<u32>),
     speedo_seq: u64,
     speedo_metric: bool,
     menu: MenuState,
@@ -445,7 +445,7 @@ impl Panel {
             painter: None,
             failed: false,
             primitives: Vec::new(),
-            drawn_for: (0.0, (0, 0), false, false, false, false, false, false),
+            drawn_for: (0.0, (0, 0), false, false, false, false, false, None),
             speedo_seq: 0,
             speedo_metric: false,
             menu: MenuState::default(),
@@ -779,15 +779,18 @@ impl Panel {
     ) -> bool {
         let back = target;
         self.last_size = (width, height);
-        let (menu, picker, hud, speedo, toast) = (
+        let (menu, picker, hud, speedo) = (
             overlay::menu_open(),
             overlay::picker::is_open(),
             overlay::hud_shown(),
             overlay::speedo_shown(),
-            // Not over the menu: the drawer has the picture's side and the
-            // pointer, and the card would cover it.
-            overlay::achievement_shown() && !overlay::menu_open() && !overlay::picker::is_open(),
         );
+        // Not over the menu: the drawer has the picture's side and the
+        // pointer, and the card would cover it. The ID is what the drawn
+        // frame is for, so a card back to back with another draws at once
+        // instead of waiting for the numbers to change.
+        let toast = overlay::achievement_shown() && !menu && !picker;
+        let toast_id = if toast { crate::achieve::active_toast_id() } else { None };
         if !self.showing() {
             return false;
         }
@@ -817,7 +820,7 @@ impl Panel {
             hud,
             speedo,
             banner_visible,
-            toast,
+            toast_id,
         );
         let speedo_seq = if speedo { overlay::feed::vehicle_telemetry_seq() } else { 0 };
         let speedo_metric = overlay::speedo_metric();
