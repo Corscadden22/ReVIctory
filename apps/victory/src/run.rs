@@ -404,6 +404,9 @@ pub fn run(
                 );
             }
         }
+        // In-world 3D phone YouTube app (VICTORY_PHONE_YOUTUBE, default on).
+        // SAFETY: the title image is mapped and has not started executing yet.
+        unsafe { crate::phone_yt::install_if_enabled(image.base(), &hash) };
     }
     if execute {
         let size = image.info().size_of_image as usize;
