@@ -86,22 +86,13 @@ fn lines_for(target: Option<u64>, room: Option<u64>, gap: bool) -> (u64, u64) {
     (drain, room.map_or(93, |p| p.clamp(50, 97)).max(drain + LEAST_GAP))
 }
 
-/// [`lines_for`] with what the environment says, scaling defaults down on
-/// `<= 12 GB` GPUs so lower-VRAM cards start evicting before hitting WDDM
-/// paging limits.
+/// [`lines_for`] with what the environment says.
 fn lines() -> (u64, u64) {
     static SET: OnceLock<[Option<u64>; 2]> = OnceLock::new();
     let [target, room] = *SET.get_or_init(|| {
         ["VICTORY_VRAM_TARGET_PERCENT", "VICTORY_TEXTURE_ROOM_PERCENT"]
             .map(|name| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()))
     });
-    if target.is_none() && room.is_none() && gap_on() {
-        return match crate::host::dedicated_vram_mb() {
-            1..=8192 => (80, 88),
-            8193..=12288 => (82, 90),
-            _ => lines_for(None, None, true),
-        };
-    }
     lines_for(target, room, gap_on())
 }
 

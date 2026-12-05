@@ -207,7 +207,7 @@ pub(crate) fn available_ram() -> Option<u64> {
 /// on: 61,000 of them in the first 300 s of session play-1125-0203, at 78 to
 /// 80 %, of which 13,000 were made and uploaded again.)
 pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
-    const KEPT_MS: u64 = 180_000;
+    const KEPT_MS: u64 = 600_000;
     const IDLE_MS: u64 = 5_000;
     const SHORT_MS: u64 = 3_000;
     if budget == 0 {
@@ -516,7 +516,7 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
 
 fn ram_idle_for(avail_phys: Option<u64>, keep: bool) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const KEPT_MS: u64 = 120_000;
+    const KEPT_MS: u64 = 300_000;
     if keep && avail_phys.is_some_and(|avail| avail >= 12 * GIB) {
         return KEPT_MS;
     }
@@ -684,8 +684,6 @@ fn sweep() {
         crate::list::trim_idle();
         crate::shadow::trim_snapshot_pool();
         crate::shadow::trim_mapped_card_pool();
-        crate::card_pool::trim(0);
-        crate::bigalloc::trim();
         preludes::trim(FINISHED.load(Ordering::Acquire));
     });
     let memory = host().and_then(|h| {
@@ -698,13 +696,10 @@ fn sweep() {
         h.video_memory()
     });
     crate::pool::room(memory);
-    let over_80 = memory.is_some_and(|[budget, used, ..]| budget > 0 && used > budget / 10 * 8);
-    if over_80 {
+    if let Some([budget, used, ..]) = memory
+        && used > budget / 10 * 8
+    {
         crate::shadow::trim_card_uav_pool();
-        crate::shadow::trim_mapped_card_pool();
-        crate::card_pool::trim(0);
-    } else {
-        crate::card_pool::trim(1);
     }
     crate::vram::tick(memory);
     crate::pipeline::trim_library();
@@ -850,8 +845,7 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
 pub(crate) fn bury_lag() -> u64 {
     static LAG: OnceLock<u64> = OnceLock::new();
     *LAG.get_or_init(|| {
-        let low_vram = matches!(dedicated_vram_mb(), 1..=12288);
-        let default = if crate::residency::limited_host_ram() || low_vram { 16 } else { 64 };
+        let default = if crate::residency::limited_host_ram() { 16 } else { 64 };
         std::env::var("VICTORY_BURY_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
     })
 }
@@ -1434,7 +1428,7 @@ fn create() -> windows::core::Result<Host> {
 static DEDICATED_VRAM_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Dedicated VRAM reported by the host D3D12 adapter, in MiB (0: unknown).
-pub fn dedicated_vram_mb() -> u64 {
+pub(crate) fn dedicated_vram_mb() -> u64 {
     DEDICATED_VRAM_MB.load(Ordering::Relaxed)
 }
 
@@ -1684,8 +1678,6 @@ fn trim_unneeded() {
     }
     upq::trim();
     send::trim();
-    crate::bigalloc::trim_periodic();
-    crate::commit::compact_heap_periodic();
 }
 
 /// Lets go of the spare batch buffers (under the commit floor,
@@ -7871,14 +7863,6 @@ impl HostList {
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_writing_twins.store(false, Ordering::Relaxed);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        {
-            let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.as_ref().is_some_and(|&(_, cap)| cap > (1 << 20))
-                && let Some((buf, _)) = slot.take()
-            {
-                retire_resource(buf);
-            }
-        }
         #[cfg(feature = "diagnostics")]
         self.indirects.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]

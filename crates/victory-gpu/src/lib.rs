@@ -145,7 +145,7 @@ mod texback;
 #[cfg(windows)]
 pub use cores::{title_named_processors, title_names_processors};
 #[cfg(windows)]
-pub use host::{dedicated_vram_mb, on_failure};
+pub use host::on_failure;
 
 /// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
 /// off while the title runs (`ab`).

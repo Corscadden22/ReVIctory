@@ -323,7 +323,7 @@ if ($Nvidia) {
     $settings.VICTORY_RELAY_COPY = '0'
     $settings.VICTORY_TITLE_CBV_ALIGN = 'all'; $settings.VICTORY_TITLE_RING_PAGES = '96'
     $settings.VICTORY_CARD_BUFFERS_MIN_KB = '64'
-    $settings.VICTORY_CARD_WINDOWS_MB = '0'
+    $settings.VICTORY_CARD_BUFFERS_MB = '1536'; $settings.VICTORY_CARD_WINDOWS_MB = '0'
     $settings.VICTORY_RIPE_BLOCKS = '0'; $settings.VICTORY_SYNC_FINE = '1'
     $settings.VICTORY_WC_NO_BACK = '1'; $settings.VICTORY_WC_NO_BACK_MIN_KB = '1024'
     $settings.VICTORY_NONCOHERENT_NO_BACK = '1'
