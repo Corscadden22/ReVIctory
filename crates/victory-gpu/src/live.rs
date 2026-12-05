@@ -874,7 +874,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 45] = [
+    static ENTRIES: &[Entry] = &[
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -1198,7 +1198,7 @@ pub(crate) fn entries() -> &'static [Entry] {
             apply: Some(dof_changed),
         },
     ];
-    &ENTRIES
+    ENTRIES
 }
 
 /// The `VICTORY_*` variables of the environment, which the menu shows as
