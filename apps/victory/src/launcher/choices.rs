@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use victory_shader::emit::host::{AdapterInfo, GpuGen, GpuVendor};
+use victory_shader::emit::host::GpuVendor;
 
 pub(super) type Set = &'static [(&'static str, &'static str)];
 
@@ -245,7 +245,7 @@ impl Default for Choices {
         Choices {
             exe: String::new(),
             fsr: 0,
-            fsr4: false,
+            fsr4: true,
             dlss: false,
             framegen: false,
             framegen_3: false,
@@ -318,41 +318,20 @@ impl Choices {
         victory_loader::resolution::parse_output(trimmed).unwrap_or((3840, 2160))
     }
 
-    /// Whether FSR 4 (hardware FP8) should be enabled by default for a GPU.
-    /// Enabled only on AMD RDNA 4; RDNA 2/3, NVIDIA, Intel, and unknown GPUs
-    /// default to FSR 3.1 (users can still override explicitly).
-    pub(super) const fn default_fsr4(vendor: Option<GpuVendor>, gpu_gen: Option<GpuGen>) -> bool {
-        matches!((vendor, gpu_gen), (Some(GpuVendor::Amd), Some(GpuGen::Rdna4)))
-    }
-
     /// Recommended defaults tailored to the detected GPU vendor: on NVIDIA
     /// adapters, NVIDIA compatibility mode is enabled by default alongside
     /// NVIDIA DLSS + DLSS Frame Generation (2x) and safe in-place settings.
-    #[cfg(test)]
     pub(super) fn default_for(vendor: Option<GpuVendor>) -> Self {
-        Self::default_for_gpu(vendor, None)
-    }
-
-    /// Recommended defaults tailored to both GPU vendor and architecture
-    /// generation (e.g. enabling FSR 4 by default on AMD RDNA 4 only).
-    pub(super) fn default_for_gpu(vendor: Option<GpuVendor>, gpu_gen: Option<GpuGen>) -> Self {
         let mut c = Self::default();
         if let Some(v) = vendor {
-            c.apply_gpu_defaults(v, gpu_gen);
+            c.apply_vendor_defaults(v);
         }
         c
     }
 
-    /// Recommended defaults tailored to a probed [`AdapterInfo`].
-    pub(super) fn default_for_adapter(adapter: Option<&AdapterInfo>) -> Self {
-        match adapter {
-            Some(a) => Self::default_for_gpu(Some(a.vendor), Some(a.gpu_gen())),
-            None => Self::default(),
-        }
-    }
-
-    /// Applies vendor- and generation-recommended settings.
-    pub(super) fn apply_gpu_defaults(&mut self, vendor: GpuVendor, gpu_gen: Option<GpuGen>) {
+    /// Applies vendor-recommended settings (used both on initial auto-detect
+    /// and when switching between GPUs in a multi-GPU system).
+    pub(super) fn apply_vendor_defaults(&mut self, vendor: GpuVendor) {
         if vendor.is_nvidia() {
             self.nvidia = true;
             self.fsr4 = false;
@@ -362,7 +341,7 @@ impl Choices {
             self.inplace = 0;
         } else {
             self.nvidia = false;
-            self.fsr4 = Self::default_fsr4(Some(vendor), gpu_gen);
+            self.fsr4 = true;
             self.dlss = false;
             self.framegen_3 = false;
             self.dlss_fg = 0;
@@ -399,34 +378,9 @@ impl Choices {
     /// As [`Self::read`], starting from the detected GPU vendor's defaults
     /// (`Choices::default_for`) and automatically setting `nvidia` from the
     /// detected/selected GPU vendor whenever one is known.
-    #[cfg(test)]
     pub(super) fn read_for(own: &str, menu: &str, vendor: Option<GpuVendor>) -> Choices {
-        Self::read_for_gpu(own, menu, vendor, None)
-    }
-
-    /// As [`Self::read_for`], starting from the probed [`AdapterInfo`]'s vendor
-    /// and generation defaults while preserving saved user overrides.
-    pub(super) fn read_for_adapter(
-        own: &str,
-        menu: &str,
-        adapter: Option<&AdapterInfo>,
-    ) -> Choices {
-        match adapter {
-            Some(a) => Self::read_for_gpu(own, menu, Some(a.vendor), Some(a.gpu_gen())),
-            None => Self::read_for_gpu(own, menu, None, None),
-        }
-    }
-
-    /// As [`Self::read_for`], starting from the detected GPU vendor and
-    /// architecture generation defaults while preserving saved user overrides.
-    pub(super) fn read_for_gpu(
-        own: &str,
-        menu: &str,
-        vendor: Option<GpuVendor>,
-        gpu_gen: Option<GpuGen>,
-    ) -> Choices {
         let (own, menu) = (lines(own), lines(menu));
-        let mut c = Choices::default_for_gpu(vendor, gpu_gen);
+        let mut c = Choices::default_for(vendor);
         let on = |key: &str, unset: bool| own.get(key).map_or(unset, |v| v == "1");
         c.exe = own.get("exe").cloned().unwrap_or_default();
         c.extra = own.get("extra").cloned().unwrap_or_default();
@@ -772,84 +726,18 @@ mod tests {
         assert!(!amd_saved_on.nvidia);
         assert_eq!(amd_saved_on.settings(false)["VICTORY_NVIDIA"], "0");
         // AMD defaults keep NVIDIA mode and DLSS off, and saved DLSS flags are cleared on AMD.
-        // Without a confirmed RDNA 4 generation, fsr4 defaults to false (FSR 3.1).
         let amd = Choices::read_for("dlss=1\ndlss_fg=4\n", "fsr_profile=ultra-performance\n", Some(GpuVendor::Amd));
-        assert!(!amd.nvidia && !amd.fsr4 && !amd.dlss && amd.dlss_fg == 0 && !amd.framegen_3 && amd.inplace == 1);
+        assert!(!amd.nvidia && amd.fsr4 && !amd.dlss && amd.dlss_fg == 0 && !amd.framegen_3 && amd.inplace == 1);
         assert_eq!(amd.fsr, 4);
         assert_eq!(amd.settings(false)["VICTORY_FSR_4K"], "ultra-performance");
-        assert_eq!(amd.settings(false)["VICTORY_FSR_VERSION"], "3");
         assert_eq!(amd.settings(false)["VICTORY_NVIDIA"], "0");
         assert_eq!(amd.settings(false)["VICTORY_DLSS"], "0");
         assert_eq!(amd.settings(false)["VICTORY_DLSS_FRAMEGEN"], "0");
     }
 
     #[test]
-    fn fsr4_defaults_only_on_rdna4_and_preserves_user_override() {
-        use victory_shader::emit::host::{VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA};
-
-        let rdna4 = AdapterInfo {
-            vendor: GpuVendor::Amd,
-            vendor_id: VENDOR_AMD,
-            device_id: 0x7550,
-            name: "AMD Radeon RX 9070 XT".into(),
-            vram_mb: 16384,
-        };
-        let rdna3 = AdapterInfo {
-            vendor: GpuVendor::Amd,
-            vendor_id: VENDOR_AMD,
-            device_id: 0x744c,
-            name: "AMD Radeon RX 7900 XTX".into(),
-            vram_mb: 24576,
-        };
-        let rdna2 = AdapterInfo {
-            vendor: GpuVendor::Amd,
-            vendor_id: VENDOR_AMD,
-            device_id: 0x73bf,
-            name: "AMD Radeon RX 6900 XT".into(),
-            vram_mb: 16384,
-        };
-        let intel = AdapterInfo {
-            vendor: GpuVendor::Intel,
-            vendor_id: VENDOR_INTEL,
-            device_id: 0x56a0,
-            name: "Intel(R) Arc(TM) A770 Graphics".into(),
-            vram_mb: 16384,
-        };
-        let nvidia = AdapterInfo {
-            vendor: GpuVendor::Nvidia,
-            vendor_id: VENDOR_NVIDIA,
-            device_id: 0x2684,
-            name: "NVIDIA GeForce RTX 4090".into(),
-            vram_mb: 24576,
-        };
-
-        // RDNA 4 enables FSR 4 by default.
-        let c4 = Choices::read_for_adapter("", "", Some(&rdna4));
-        assert!(c4.fsr4);
-        assert_eq!(c4.settings(false)["VICTORY_FSR_VERSION"], "4");
-        // User override to FSR 3.1 on RDNA 4 is preserved.
-        let c4_override = Choices::read_for_adapter("", "fsr_version=3\n", Some(&rdna4));
-        assert!(!c4_override.fsr4);
-        assert_eq!(c4_override.settings(false)["VICTORY_FSR_VERSION"], "3");
-
-        // RDNA 3, RDNA 2, Intel, NVIDIA, and None do NOT default to FSR 4.
-        for adapter in [&rdna3, &rdna2, &intel, &nvidia] {
-            let c = Choices::read_for_adapter("", "", Some(adapter));
-            assert!(!c.fsr4, "fsr4 should default false for {}", adapter.name);
-            assert_eq!(c.settings(false)["VICTORY_FSR_VERSION"], "3");
-        }
-        assert!(!Choices::default_for_adapter(None).fsr4);
-        assert!(!Choices::default_for(Some(GpuVendor::Intel)).fsr4);
-
-        // Explicit user override `fsr_version=4` is still preserved on non-RDNA 4 cards.
-        let c3_override = Choices::read_for_adapter("", "fsr_version=4\n", Some(&rdna3));
-        assert!(c3_override.fsr4);
-        assert_eq!(c3_override.settings(false)["VICTORY_FSR_VERSION"], "4");
-    }
-
-    #[test]
     fn what_a_run_gets() {
-        let c = Choices { fsr: 1, fsr4: true, framegen: true, gpu_opt: false, inplace: 0, ..Choices::default() };
+        let c = Choices { fsr: 1, framegen: true, gpu_opt: false, inplace: 0, ..Choices::default() };
         let s = c.settings(false);
         assert_eq!(s["VICTORY_FSR_4K"], "quality");
         assert_eq!(s["VICTORY_FSR_VERSION"], "4");

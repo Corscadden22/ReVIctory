@@ -275,79 +275,6 @@ impl GpuVendor {
     }
 }
 
-/// AMD GPU architecture generation classified from PCI device ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GpuGen {
-    Rdna2,
-    Rdna3,
-    Rdna4,
-    Other,
-}
-
-impl GpuGen {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Rdna2 => "RDNA 2",
-            Self::Rdna3 => "RDNA 3",
-            Self::Rdna4 => "RDNA 4",
-            Self::Other => "Other",
-        }
-    }
-
-    /// Whether this generation has hardware FP8 support for native FSR 4.
-    pub const fn supports_fsr4(self) -> bool {
-        matches!(self, Self::Rdna4)
-    }
-}
-
-/// Classifies an AMD PCI `device_id` into its RDNA generation, returning `None`
-/// for unrecognized or pre-RDNA 2 IDs.
-pub const fn classify_amd_gen(device_id: u32) -> Option<GpuGen> {
-    match device_id {
-        // RDNA 4 (RX 9000 series): Navi 48 (0x7550..=0x755f, e.g. RX 9070 XT / 9070)
-        // and Navi 44 (0x7590..=0x759f, e.g. RX 9060 XT / 9060).
-        0x7550..=0x755f | 0x7590..=0x759f => Some(GpuGen::Rdna4),
-        // RDNA 3 (RX 7000 series): Navi 31 (0x744c RX 7900 XTX/XT/GRE, 0x7448/0x744a/0x745e),
-        // Navi 32 (0x747e RX 7800 XT/7700 XT, 0x7470 PRO W7700, 0x7479),
-        // Navi 33 (0x7480 RX 7600/XT, 0x7483, 0x7489).
-        0x7448 | 0x744a | 0x744c | 0x745e | 0x7470 | 0x7479 | 0x747e | 0x7480 | 0x7483 | 0x7489 => {
-            Some(GpuGen::Rdna3)
-        }
-        // RDNA 2 (RX 6000 series): Navi 21 (0x73bf RX 6950/6900/6800, 0x73a5, etc.),
-        // Navi 22 (0x73df RX 6750/6700, etc.), Navi 23 (0x73ff RX 6650/6600, etc.),
-        // Navi 24 (0x7422, 0x7423, 0x743f RX 6500 XT/6400).
-        0x73a1
-        | 0x73a3
-        | 0x73a5
-        | 0x73ab
-        | 0x73ae
-        | 0x73af
-        | 0x73bf
-        | 0x73da..=0x73df
-        | 0x73e0
-        | 0x73e1
-        | 0x73e3
-        | 0x73ef
-        | 0x73ff
-        | 0x7422
-        | 0x7423
-        | 0x743f => Some(GpuGen::Rdna2),
-        _ => None,
-    }
-}
-
-/// Classifies a GPU's architecture generation from PCI `vendor_id` and `device_id`.
-pub const fn classify_gpu_gen(vendor_id: u32, device_id: u32) -> GpuGen {
-    if vendor_id == VENDOR_AMD {
-        match classify_amd_gen(device_id) {
-            Some(g) => g,
-            None => GpuGen::Other,
-        }
-    } else {
-        GpuGen::Other
-    }
-}
-
 /// Summary of the preferred hardware D3D12 adapter (DXGI-only, no device creation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterInfo {
@@ -379,17 +306,6 @@ impl AdapterInfo {
             }
         }
         trimmed.to_owned()
-    }
-
-    /// Classified AMD architecture generation, or [`GpuGen::Other`] for
-    /// non-AMD or unrecognized adapters.
-    pub const fn gpu_gen(&self) -> GpuGen {
-        classify_gpu_gen(self.vendor_id, self.device_id)
-    }
-
-    /// Whether this adapter natively supports FSR 4 (AMD RDNA 4 hardware FP8).
-    pub const fn supports_fsr4(&self) -> bool {
-        self.gpu_gen().supports_fsr4()
     }
 }
 
@@ -705,56 +621,6 @@ fn vendor_and_short_name_classify_adapters() {
     assert!(super::parse_nvidia_mode(Some("1"), false));
     assert!(!super::parse_nvidia_mode(Some("0"), true));
     assert!(super::parse_nvidia_mode(Some("auto"), true));
-}
-
-#[cfg(test)]
-#[test]
-fn amd_gpu_gen_classifies_rdna2_rdna3_rdna4() {
-    // RDNA 4 (RX 9000)
-    for id in [0x7550, 0x7551, 0x7590, 0x7591] {
-        assert_eq!(classify_amd_gen(id), Some(GpuGen::Rdna4), "id={id:#x}");
-        assert_eq!(classify_gpu_gen(VENDOR_AMD, id), GpuGen::Rdna4);
-        assert!(classify_gpu_gen(VENDOR_AMD, id).supports_fsr4());
-    }
-    // RDNA 3 (RX 7000)
-    for id in [0x744c, 0x7470, 0x747e, 0x7480] {
-        assert_eq!(classify_amd_gen(id), Some(GpuGen::Rdna3), "id={id:#x}");
-        assert_eq!(classify_gpu_gen(VENDOR_AMD, id), GpuGen::Rdna3);
-        assert!(!classify_gpu_gen(VENDOR_AMD, id).supports_fsr4());
-    }
-    // RDNA 2 (RX 6000)
-    for id in [0x73a5, 0x73bf, 0x73df, 0x73ff, 0x743f] {
-        assert_eq!(classify_amd_gen(id), Some(GpuGen::Rdna2), "id={id:#x}");
-        assert_eq!(classify_gpu_gen(VENDOR_AMD, id), GpuGen::Rdna2);
-        assert!(!classify_gpu_gen(VENDOR_AMD, id).supports_fsr4());
-    }
-    // Unknown AMD or non-AMD vendors
-    assert_eq!(classify_amd_gen(0x0000), None);
-    assert_eq!(classify_amd_gen(0x67df), None); // Polaris
-    assert_eq!(classify_gpu_gen(VENDOR_AMD, 0x67df), GpuGen::Other);
-    assert_eq!(classify_gpu_gen(VENDOR_NVIDIA, 0x7550), GpuGen::Other);
-    assert_eq!(classify_gpu_gen(VENDOR_INTEL, 0x7550), GpuGen::Other);
-
-    let rx9070xt = AdapterInfo {
-        vendor: GpuVendor::Amd,
-        vendor_id: VENDOR_AMD,
-        device_id: 0x7550,
-        name: "AMD Radeon RX 9070 XT".into(),
-        vram_mb: 16384,
-    };
-    assert_eq!(rx9070xt.gpu_gen(), GpuGen::Rdna4);
-    assert!(rx9070xt.supports_fsr4());
-    assert_eq!(rx9070xt.gpu_gen().label(), "RDNA 4");
-
-    let rx7900xtx = AdapterInfo {
-        vendor: GpuVendor::Amd,
-        vendor_id: VENDOR_AMD,
-        device_id: 0x744c,
-        name: "AMD Radeon RX 7900 XTX".into(),
-        vram_mb: 24576,
-    };
-    assert_eq!(rx7900xtx.gpu_gen(), GpuGen::Rdna3);
-    assert!(!rx7900xtx.supports_fsr4());
 }
 
 impl Host {
