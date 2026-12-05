@@ -21,6 +21,7 @@ mod shader;
 mod translate;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod uma_hooks;
+mod verify;
 #[cfg(windows)]
 mod warm;
 mod ziplogs;
@@ -429,6 +430,18 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Audit the game dump without changing anything: the top-level archives,
+    /// a complete `pack\` folder, links that resolve, truncated (0-byte)
+    /// archives, and the dump's own `dump-manifest.log` (for information
+    /// only). Prints one line per check and fails when the game will not boot.
+    Verify {
+        /// The dump's folder (default: the configured game directory).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Print each check's detail, and the path it concerns, too.
+        #[arg(short, long)]
+        verbose: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -596,6 +609,7 @@ fn main() -> Result<()> {
         } => rpf_scan::run(&archive, &out, &find, all, labels),
         Command::Config => show_config(),
         Command::ZipLogs { out } => ziplogs::run(out),
+        Command::Verify { dir, verbose } => verify::run(dir, verbose),
     }
 }
 
