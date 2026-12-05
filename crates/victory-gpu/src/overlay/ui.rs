@@ -2413,23 +2413,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspecto
                     });
             });
 
-            // Row 2: Category quick-filter pills
-            if !weap_cats.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    if chip_button(ui, "All", state.weap_category.is_empty(), true).clicked() {
-                        state.weap_category.clear();
-                    }
-                    for cat in &weap_cats {
-                        let sel = state.weap_category == *cat;
-                        if chip_button(ui, cat, sel, true).clicked() {
-                            state.weap_category = cat.clone();
-                        }
-                    }
-                });
-            }
-
-            // Row 3: Weapon dropdown (localized display names + categories)
+            // Row 2: Weapon dropdown (localized display names + categories)
             let combo_w = (ui.available_width() - 4.0).max(160.0);
             egui::ComboBox::from_id_salt("cheat weap select")
                 .selected_text(RichText::new(&selected_weap_label).size(11.5).strong().color(TEXT))
@@ -3087,17 +3071,6 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspecto
 // Tab 6: Tunables (Live Tunable Manager Explorer & Real-Time Editor)
 // ============================================================================
 
-const POPULAR_TUNABLE_KEYWORDS: [&str; 8] = [
-    "Wanted",
-    "Weapon",
-    "Vehicle",
-    "Player",
-    "Ped",
-    "Camera",
-    "Physics",
-    "Wildlife",
-];
-
 fn tunable_type_color(val: &super::feed::TunableValue) -> Color32 {
     use super::feed::TunableValue;
     match val {
@@ -3224,30 +3197,7 @@ fn tunables_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
                 }
             });
 
-            // Row 2: Quick-jump popular subsystem chips
-            let mut quick_hits: Vec<(&str, &str)> = Vec::new();
-            for kw in POPULAR_TUNABLE_KEYWORDS {
-                if let Some(g) = groups.iter().find(|g| g.name.to_ascii_lowercase().contains(&kw.to_ascii_lowercase()) && !g.fields.is_empty())
-                    && !quick_hits.iter().any(|(_, name)| *name == g.name.as_str())
-                {
-                    quick_hits.push((kw, g.name.as_str()));
-                }
-            }
-            if !quick_hits.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (kw, gname) in quick_hits {
-                        let is_sel = state.tunable_selected_group == gname;
-                        if chip_button(ui, kw, is_sel, true).on_hover_text(gname).clicked() {
-                            state.tunable_search.clear();
-                            state.tunable_modified_only = false;
-                            state.tunable_selected_group = gname.to_owned();
-                        }
-                    }
-                });
-            }
-
-            // Row 3: Group dropdown + Prev/Next + Reset Group
+            // Row 2: Group dropdown + Prev/Next + Reset Group
             let combo_label = selected_group
                 .map(|g| format!("{}  ({} fields · {} obj)", g.name, g.fields.len(), g.object_count))
                 .unwrap_or_else(|| {
