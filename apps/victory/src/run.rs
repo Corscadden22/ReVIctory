@@ -575,6 +575,15 @@ pub fn run(
         // VICTORY_DOF, and F1 Game Settings tab; on by default).
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_hle::install_postfx(image.base(), size) };
+        // Native in-game Graphics settings tab & English text fallback
+        // (VICTORY_GRAPHICS_MENU, on unless 0).
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::graphics_menu::apply_asked(image.base(), size) };
+        // Force-disable RAGE/ROS telemetry submission, 2 MiB telemetrycache.dat
+        // creation/encryption, and Breakpad/Backtrace minidump HTTP uploads
+        // (VICTORY_DISABLE_TELEMETRY, on unless 0).
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::telemetry::apply_asked(image.base(), size) };
     }
     // The Cheats tab needs a call-in on the threads with the game's task
     // queues (VICTORY_TITLE_QUEUE_HOOK, on unless 0): its task-queue
@@ -586,6 +595,10 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet; the
         // hook is a function of ours of that signature that does not unwind.
         unsafe { victory_loader::queue_hook::apply_asked(image.base(), size, hook as usize) };
+        let cam_hook: extern "system" fn(*mut u8, usize, usize) = victory_hle::title_camera_hook;
+        // SAFETY: same as above; per-frame camera frame hook for live FOV & Free-Cam.
+        unsafe { victory_loader::camera_hook::apply_asked(image.base(), size, cam_hook as usize) };
+        victory_hle::sync_camera_hook_state();
     }
     // The output size, ultrawide aspect-ratio patch, and (when PC FSR/DLSS is
     // not already patching the upscaler) render scale / upscaler picker
