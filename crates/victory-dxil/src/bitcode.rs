@@ -437,6 +437,21 @@ impl Module {
         self.blocks.len() - 1
     }
 
+    /// Number of non-terminator instructions currently in `block`.
+    pub fn block_len(&self, block: usize) -> usize {
+        self.blocks[block].body.len()
+    }
+
+    /// Moves instructions pushed to `block` since `mark` to the front of `block`
+    /// while preserving their order (used for lazy entry-block initialization).
+    pub fn prepend_from(&mut self, block: usize, mark: usize) {
+        let body = &mut self.blocks[block].body;
+        if mark > 0 && mark < body.len() {
+            let shift = body.len() - mark;
+            body.rotate_right(shift);
+        }
+    }
+
     pub fn type_of(&self, v: V) -> Ty {
         match v {
             V::Global(i) => self.globals[i as usize].ptr,
@@ -559,6 +574,12 @@ impl Module {
     }
     pub fn terminate(&mut self, block: usize, t: Term) {
         self.blocks[block].term = Some(t);
+    }
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+    pub fn block_term(&self, block: usize) -> Option<Term> {
+        self.blocks[block].term
     }
 
     pub fn md_str(&mut self, s: &str) -> Md {
