@@ -874,8 +874,7 @@ fn kept() -> Choices {
     let own = read("launcher.txt");
     let saved_adapter = choices::lines(&own).get("adapter").cloned().unwrap_or_default();
     let active_gpu = selected_gpu(&saved_adapter);
-    let vendor = active_gpu.as_ref().map(|g| g.vendor);
-    let mut c = Choices::read_for(&own, &read("overlay.txt"), vendor);
+    let mut c = Choices::read_for_adapter(&own, &read("overlay.txt"), active_gpu.as_ref());
     // If the saved adapter is no longer installed (e.g. a second GPU was
     // removed), clear `c.adapter` so we never pass a stale VICTORY_D3D12_ADAPTER
     // that fails D3D12CreateDevice, and sync vendor-specific flags cleanly.
@@ -884,7 +883,7 @@ fn kept() -> Choices {
     {
         c.adapter.clear();
         if let Some(gpu) = active_gpu {
-            c.apply_vendor_defaults(gpu.vendor);
+            c.apply_gpu_defaults(gpu.vendor, Some(gpu.gpu_gen()));
         }
     }
     let beside = here().join(TITLE);

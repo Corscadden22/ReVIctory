@@ -2463,7 +2463,7 @@ fn pressed(window: HWND, n: usize, back: bool) {
                 let next = s.gpus[next_i].clone();
                 s.gpu = Some(next.clone());
                 s.choices.adapter = next.name.clone();
-                s.choices.apply_vendor_defaults(next.vendor);
+                s.choices.apply_gpu_defaults(next.vendor, Some(next.gpu_gen()));
                 let vram_gb = (next.vram_mb + 512) / 1024;
                 s.status = if vram_gb > 0 {
                     format!("Selected GPU: {} ({vram_gb} GB) \u{2014} vendor defaults applied.", next.name)
@@ -3110,7 +3110,7 @@ fn act(window: HWND, what: What) {
         }
         What::Defaults => {
             let cur = chosen(window);
-            let vendor = with(|s| s.gpu.as_ref().map(|g| g.vendor)).flatten();
+            let gpu = with(|s| s.gpu.clone()).flatten();
             show(
                 window,
                 Choices {
@@ -3118,7 +3118,7 @@ fn act(window: HWND, what: What) {
                     adapter: cur.adapter,
                     save_profile: cur.save_profile,
                     prompts: cur.prompts,
-                    ..Choices::default_for(vendor)
+                    ..Choices::default_for_adapter(gpu.as_ref())
                 },
             );
             refresh_cache(window);
