@@ -4264,7 +4264,7 @@ fn dev_tab(
     // 4. Lighting Stand-in Tunables (only shown when stand-in is active)
     if ambient_on {
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new("LIGHTING STAND-IN TUNABLES (21)").size(10.5).strong().color(ROSE_TEXT))
+        egui::CollapsingHeader::new(RichText::new("LIGHTING STAND-IN TUNABLES (22)").size(10.5).strong().color(ROSE_TEXT))
             .default_open(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -4278,6 +4278,13 @@ fn dev_tab(
                     state,
                     "VICTORY_REFLECT_STANDIN",
                     Some(("Prevents sky bleed on indoor floors when RT is off", DIM)),
+                    inspector,
+                );
+                entry_row_by_name(
+                    ui,
+                    state,
+                    "VICTORY_AMBIENT_WINDOW_AIR",
+                    Some(("Window haze fix: no white haze over windows seen from inside", DIM)),
                     inspector,
                 );
                 ui.horizontal(|ui| {
