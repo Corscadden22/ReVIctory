@@ -990,6 +990,11 @@ fn debug_flags() -> u32 {
     }
 }
 
+/// HUD-less copies kept in turn: one per back buffer of the swap chain
+/// (`host::present::BUFFERS`), so the one a generation still reads is not
+/// written while that frame is in flight.
+const HUDLESS_SLOTS: usize = 3;
+
 fn configuration(
     swap_chain: usize,
     context: *mut c_void,
@@ -1005,7 +1010,8 @@ fn configuration(
         generate: Some(generate),
         generate_context: context,
         enabled,
-        allow_async: crate::live::FRAMEGEN_ASYNC.get(),
+        // (Never async for a generator being turned off: `quiet`.)
+        allow_async: enabled && crate::live::FRAMEGEN_ASYNC.get(),
         hudless: Resource::EMPTY,
         flags: debug_flags(),
         only_generated: false,
@@ -1052,7 +1058,7 @@ pub(crate) struct Swap {
     /// and format, the title's picture where the presenter puts it. Two, one
     /// a present in turn: on async compute FFX reads one while the next frame
     /// fills the other.
-    hudless_full: [Option<(ID3D12Resource, (u32, u32), DXGI_FORMAT)>; 2],
+    hudless_full: [Option<(ID3D12Resource, (u32, u32), DXGI_FORMAT)>; HUDLESS_SLOTS],
     hudless_turn: usize,
 }
 
@@ -1149,7 +1155,7 @@ impl Swap {
                 statistics: None,
                 rate: None,
                 with_hudless: 0,
-                hudless_full: [None, None],
+                hudless_full: [None, None, None],
                 hudless_turn: 0,
             },
             swap_chain,
@@ -1505,7 +1511,7 @@ impl Swap {
             };
             (title, size, D3D12_RESOURCE_STATE_COMMON)
         };
-        self.hudless_turn ^= 1;
+        self.hudless_turn = (self.hudless_turn + 1) % HUDLESS_SLOTS;
         let slot = &mut self.hudless_full[self.hudless_turn];
         if slot.as_ref().is_none_or(|(_, s, f)| (*s, *f) != (buffer, format)) {
             *slot = texture(&host.device, buffer, format, Self::HUDLESS_STATE, true)
