@@ -3685,10 +3685,27 @@ pub(super) fn run() -> Result<()> {
     // SAFETY: a window class and frameless launcher window; messages are handled on this thread.
     unsafe {
         let instance = GetModuleHandleW(null());
+        let icon_big = LoadImageW(
+            instance,
+            1 as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR,
+        );
+        let icon_small = LoadImageW(
+            instance,
+            1 as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        );
         let description = WNDCLASSW {
             style: CS_DBLCLKS | CS_DROPSHADOW,
             lpfnWndProc: Some(procedure),
             hInstance: instance,
+            hIcon: icon_big,
             lpszClassName: class.as_ptr(),
             ..Default::default()
         };
@@ -3700,6 +3717,12 @@ pub(super) fn run() -> Result<()> {
         let name = wide("ReVIctory");
         let window = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, x, y, w, h, null_mut(), null_mut(), instance, null());
         anyhow::ensure!(!window.is_null(), "the launcher's window could not be made");
+        if !icon_big.is_null() {
+            SendMessageW(window, WM_SETICON, ICON_BIG as WPARAM, icon_big as LPARAM);
+        }
+        if !icon_small.is_null() {
+            SendMessageW(window, WM_SETICON, ICON_SMALL as WPARAM, icon_small as LPARAM);
+        }
         let corner_round = 3i32; // DWMWCP_ROUNDSMALL (crisp sharp corners)
         let border = colour(0x292d36);
         DwmSetWindowAttribute(window, 33, (&raw const corner_round).cast(), 4);
