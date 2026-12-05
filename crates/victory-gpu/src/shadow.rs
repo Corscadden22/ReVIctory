@@ -183,10 +183,10 @@ struct Card {
     /// the card's side before the next submission.
     staging: ID3D12Resource,
     /// The card side's bytes as they were when the submission's shaders
-    /// started, in the card's memory too: made when shader writes are
+    /// started, in the card's memory too: made once when shader writes are
     /// first declared for the copy, and compared with the card's side, on
     /// the card, after each submission that declares some.
-    before: Mutex<Option<ID3D12Resource>>,
+    before: std::sync::OnceLock<ID3D12Resource>,
     /// Offsets of the copy whose bytes changed on the CPU's side and have
     /// not gone to the card's side yet.
     dirty: Mutex<Vec<(usize, usize)>>,
@@ -451,8 +451,24 @@ pub(crate) fn card_room_kept() -> u64 {
     card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
 }
 
-/// The copies in the card's memory.
-static CARDED: Mutex<Vec<std::sync::Weak<Shadow>>> = Mutex::new(Vec::new());
+/// The copies in the card's memory, keyed by `(start, id)` so [`send_copied`]
+/// queries only overlapping intervals in O(log N + K).
+static CARDED: RwLock<BTreeMap<(u64, u64), std::sync::Weak<Shadow>>> = RwLock::new(BTreeMap::new());
+/// Largest `shadow.len` registered in [`CARDED`], bounding lower range queries.
+static CARDED_MAX_LEN: AtomicU64 = AtomicU64::new(0);
+/// Insert counter triggering periodic pruning of dropped weak entries in [`CARDED`].
+static CARDED_INSERTS: AtomicU64 = AtomicU64::new(0);
+
+/// Registers a card-backed shadow in [`CARDED`], updating [`CARDED_MAX_LEN`]
+/// and periodically pruning dead weak pointers.
+fn register_carded(shadow: &Arc<Shadow>) {
+    CARDED_MAX_LEN.fetch_max(shadow.len, Ordering::AcqRel);
+    let mut carded = CARDED.write().unwrap_or_else(|e| e.into_inner());
+    if CARDED_INSERTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
+        carded.retain(|_, w| w.strong_count() > 0);
+    }
+    carded.insert((shadow.start, shadow.id), Arc::downgrade(shadow));
+}
 
 /// Since the last frame line: bytes copied to card sides and the ranges
 /// they were; pieces compared on the card, pieces fetched and their
@@ -474,7 +490,12 @@ pub(crate) fn card_stats() -> [u64; 10] {
     for (i, stat) in CARD_STATS.iter().enumerate() {
         out[i] = stat.swap(0, Ordering::Relaxed);
     }
-    out[7] = CARDED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| w.strong_count() > 0).count() as u64;
+    out[7] = CARDED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|w| w.strong_count() > 0)
+        .count() as u64;
     out[8] = CARD_BYTES[0].load(Ordering::Relaxed)
         + WINDOW_CARD_BYTES.load(Ordering::Relaxed)
         + WINDOW_MAPPED_BYTES.load(Ordering::Relaxed);
@@ -1041,9 +1062,9 @@ impl SentRuns {
 pub(crate) fn card_dirty(sent_as: u64) -> (Vec<(Arc<Shadow>, Vec<(usize, usize)>)>, Vec<FlightGuard>) {
     let mut out = Vec::new();
     let mut guards = Vec::new();
-    let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut carded = CARDED.write().unwrap_or_else(|e| e.into_inner());
     let fetched = RELAY_FETCHED.load(Ordering::Acquire);
-    carded.retain(|weak| {
+    carded.retain(|_, weak| {
         let Some(shadow) = weak.upgrade() else {
             return false;
         };
@@ -1166,7 +1187,26 @@ pub(crate) fn copy_all(copies: Vec<(usize, usize, usize)>) {
 /// CPU side held the same before or not. Left out is what shaders in the air
 /// may be writing (such a copy waits for them, or is done on the card).
 pub(crate) fn send_copied(dst: usize, len: usize) {
-    for shadow in carded_copies() {
+    if len == 0 {
+        return;
+    }
+    let max_len = CARDED_MAX_LEN.load(Ordering::Acquire);
+    if max_len == 0 {
+        return;
+    }
+    let dst_u64 = dst as u64;
+    let end_u64 = dst_u64.saturating_add(len as u64);
+    let lo_key = (dst_u64.saturating_sub(max_len), 0u64);
+    let hi_key = (end_u64, 0u64);
+    let hits: Vec<Arc<Shadow>> = {
+        let carded = CARDED.read().unwrap_or_else(|e| e.into_inner());
+        carded
+            .range(lo_key..hi_key)
+            .filter_map(|(_, w)| w.upgrade())
+            .filter(|s| s.start < end_u64 && s.start.saturating_add(s.len) > dst_u64)
+            .collect()
+    };
+    for shadow in hits {
         let (start, end) = (shadow.start as usize, (shadow.start + shadow.len) as usize);
         let (from, to) = (dst.max(start), (dst + len).min(end));
         if from >= to {
@@ -1186,7 +1226,12 @@ pub(crate) fn send_copied(dst: usize, len: usize) {
 
 /// The copies in the card's memory (diagnostics: `crate::host::upcheck`).
 pub(crate) fn carded_copies() -> Vec<Arc<Shadow>> {
-    CARDED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(std::sync::Weak::upgrade).collect()
+    CARDED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter_map(std::sync::Weak::upgrade)
+        .collect()
 }
 
 /// Ranges in order, those that overlap or touch as one.
@@ -3493,7 +3538,7 @@ impl Drop for Shadow {
             } else {
                 CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
             }
-            if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
+            if card.before.get().is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
             if self.shared_cap > 0
@@ -4236,11 +4281,31 @@ static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
 ///
 /// The next read of that memory makes a new copy and copies the window
 /// again. Called before a submission starts, by the thread that submits.
+/// Whether a shadow in `LOOSE` or `EXACT` is eligible for idle eviction while
+/// its title virtual address is still mapped.
+///
+/// Any shadow that is GPU-only or has received GPU writes (`gpu_only` or
+/// `written`) must not be evicted while its backing VA is still committed:
+/// GPU-only / write-combined-no-copyback writes are never copied back to CPU
+/// title memory, so discarding and recreating from CPU memory permanently
+/// destroys live GPU-computed state (e.g. lighting/radiance caches). Once the
+/// title unmaps the backing VA, eviction proceeds normally.
+#[inline]
+fn mapped_idle_evictable(gpu_only: bool, written: bool) -> bool {
+    !gpu_only && !written
+}
+
 pub(crate) fn let_go_idle() {
     sweep_exact();
     const IDLE_FRAMES: u64 = 4;
+    const MIN_MAPPED_IDLE_MS: u64 = 5_000;
+    const CRITICAL_AVAIL_BYTES: u64 = 1 << 30;
     let budget = window_budget();
-    let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_ram());
+    let avail = crate::host::available_ram();
+    let mut idle_ms = crate::host::ram_idle_ms(avail);
+    if avail.is_none_or(|a| a >= CRITICAL_AVAIL_BYTES) {
+        idle_ms = idle_ms.max(MIN_MAPPED_IDLE_MS);
+    }
     // Clear thread-local `MirrorCache` and `HELD` caches periodically when
     // RAM pressure OR ruled/budget window eviction is active so idle windows
     // are not permanently pinned by thread-local caches.
@@ -4316,7 +4381,13 @@ pub(crate) fn let_go_idle() {
         } else {
             idle_ms
         };
-        crate::host::long_ago(s.used.load(Ordering::Relaxed), wait_ms, IDLE_FRAMES) && held_by_map_alone(map, key, s)
+        if !crate::host::long_ago(s.used.load(Ordering::Relaxed), wait_ms, IDLE_FRAMES)
+            || !held_by_map_alone(map, key, s)
+        {
+            return false;
+        }
+        mapped_idle_evictable(s.gpu_only, s.written.load(Ordering::Acquire))
+            || !crate::texture::committed(s.start as *const u8, 1)
     };
     {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
@@ -6127,8 +6198,24 @@ impl Shadow {
             }
             return self.copy(from, to);
         };
-        let whole = !known && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+        let whole = !known && card.before.get().is_none();
         let start = self.start as usize;
+        if whole && !crate::host::upcheck::on() {
+            let len = to - from;
+            if len > 0 {
+                // SAFETY: inside the mapping (`from` and `to` are within the
+                // buffer), and no shader range holds it while refreshing.
+                crate::host::copy_mapped(unsafe { self.data.add(from - start) }, from as *const u8, len, false);
+                if keeps() {
+                    self.changed(from - start, to - start);
+                }
+                self.card_changed(from - start, to - start);
+                SEND[0].fetch_add(len as u64, Ordering::Relaxed);
+                SEND[2].fetch_add(len as u64, Ordering::Relaxed);
+                SEND[3].fetch_add(1, Ordering::Relaxed);
+            }
+            return len;
+        }
         TITLE.with_borrow_mut(|title| {
             title.resize(PAGE, 0);
             let mut at = from;
@@ -6143,10 +6230,16 @@ impl Shadow {
                 // refresh lie apart.
                 let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
                 let was = crate::host::upcheck::on().then(|| held.to_vec());
-                let runs = if whole { vec![(0, n)] } else { word_runs(at, title, held) };
-                for &(a, len) in &runs {
-                    held[a..a + len].copy_from_slice(&title[a..a + len]);
-                    self.changed(at - start + a, at - start + a + len);
+                let runs = if whole {
+                    held.copy_from_slice(title);
+                    vec![(0, n)]
+                } else {
+                    word_runs_put(at, title, held)
+                };
+                if keeps() {
+                    for &(a, len) in &runs {
+                        self.changed(at - start + a, at - start + a + len);
+                    }
                 }
                 self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
                 if let Some(was) = was {
@@ -6358,7 +6451,7 @@ impl Shadow {
     /// card side's bytes from before if made yet, and their size.
     pub(crate) fn card_sides(&self) -> Option<(&ID3D12Resource, Option<ID3D12Resource>, u64)> {
         let card = self.card.as_ref()?;
-        let before = card.before.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let before = card.before.get().cloned();
         Some((&card.staging, before, card.size))
     }
 
@@ -6371,15 +6464,18 @@ impl Shadow {
         let Some(card) = &self.card else {
             return false;
         };
-        let mut before = card.before.lock().unwrap_or_else(|e| e.into_inner());
-        if before.is_some() {
+        if card.before.get().is_some() {
             return false;
         }
-        *before = make(card.size);
-        if before.is_some() {
+        let Some(res) = make(card.size) else {
+            return false;
+        };
+        if card.before.set(res).is_ok() {
             CARD_BYTES[1].fetch_add(card_hash_bytes(card.size), Ordering::Relaxed);
+            true
+        } else {
+            false
         }
-        before.is_some()
     }
 
     /// The declared range `[address, end)` as the compare on the card
@@ -6592,7 +6688,7 @@ impl Shadow {
         if card {
             shadow.card = Some(Card {
                 staging: none(),
-                before: Mutex::default(),
+                before: std::sync::OnceLock::new(),
                 dirty: Mutex::default(),
                 sent: Mutex::default(),
                 touched: Default::default(),
@@ -6750,7 +6846,7 @@ mod land_tests {
         let mut shadow = Shadow::new(buffer.clone(), data, 0, title as u64, len as u64);
         shadow.card = Some(Card {
             staging: buffer,
-            before: Mutex::default(),
+            before: std::sync::OnceLock::new(),
             dirty: Mutex::default(),
             sent: Mutex::default(),
                 touched: Default::default(),
@@ -7768,7 +7864,7 @@ fn lookup_slow(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                 let dirty = if recycled { vec![(0, size as usize)] } else { Vec::new() };
                 let card = Card {
                     staging: buffer,
-                    before: Mutex::default(),
+                    before: std::sync::OnceLock::new(),
                     dirty: Mutex::new(dirty),
                     sent: Mutex::default(),
                     touched: std::sync::atomic::AtomicBool::new(recycled),
@@ -7817,7 +7913,7 @@ fn lookup_slow(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         }
     };
     if inserted_card {
-        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&winner));
+        register_carded(&winner);
     }
     Some(winner)
 }
@@ -8034,7 +8130,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         staging,
-        before: Mutex::default(),
+        before: std::sync::OnceLock::new(),
         dirty: Mutex::default(),
         sent: Mutex::default(),
         touched: Default::default(),
@@ -8043,7 +8139,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         reusable_vram: false,
     });
     let shadow = Arc::new(shadow);
-    CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
+    register_carded(&shadow);
     Some(shadow)
 }
 
@@ -8080,7 +8176,7 @@ pub(crate) fn by_address_in(
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         staging,
-        before: Mutex::default(),
+        before: std::sync::OnceLock::new(),
         dirty: Mutex::default(),
         sent: Mutex::default(),
         touched: Default::default(),
@@ -8089,7 +8185,7 @@ pub(crate) fn by_address_in(
         reusable_vram: false,
     });
     let shadow = Arc::new(shadow);
-    CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
+    register_carded(&shadow);
     Some((shadow, heap))
 }
 
@@ -8364,7 +8460,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool, reach: u64) -> Op
                         let dirty = if recycled { vec![(0, len as usize)] } else { Vec::new() };
                         let card = Card {
                             staging: buffer,
-                            before: Mutex::default(),
+                            before: std::sync::OnceLock::new(),
                             dirty: Mutex::new(dirty),
                             sent: Mutex::default(),
                             touched: std::sync::atomic::AtomicBool::new(recycled),
@@ -8425,7 +8521,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool, reach: u64) -> Op
         crate::host::retire(shadow);
     }
     if winner.card.is_some() {
-        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&winner));
+        register_carded(&winner);
     }
     Some(winner)
 }
@@ -8491,6 +8587,8 @@ fn evict_exact_shard(shard: &mut ExactShard, now: u64, budget: usize) -> Vec<Arc
         used.load(Ordering::Relaxed) + lately <= now
             && Arc::strong_count(shadow) <= 1
             && crate::host::references(&shadow.buffer) <= 1
+            && (mapped_idle_evictable(shadow.gpu_only, shadow.written.load(Ordering::Acquire))
+                || !crate::texture::committed(shadow.start as *const u8, 1))
     };
     if let Some(after) = start {
         for (&k, (shadow, used)) in shard.map.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded)) {
@@ -9106,6 +9204,14 @@ mod held_tests {
         assert_eq!(super::exact_spare_most(true), super::EXACT_SPARE_MOST_LIMITED);
         assert!(super::exact_spare_most(true) > 0);
         assert!(super::exact_spare_most(true) < super::exact_spare_most(false));
+    }
+
+    #[test]
+    fn mapped_idle_eviction_never_drops_gpu_written_shadows() {
+        assert!(super::mapped_idle_evictable(false, false));
+        assert!(!super::mapped_idle_evictable(true, false));
+        assert!(!super::mapped_idle_evictable(false, true));
+        assert!(!super::mapped_idle_evictable(true, true));
     }
 }
 #[cfg(test)]

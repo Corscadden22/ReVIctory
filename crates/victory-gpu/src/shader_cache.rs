@@ -526,6 +526,14 @@ fn build() -> [u8; 32] {
     if victory_shader::emit::nvidia_mode() {
         hash.update(b"VICTORY_NVIDIA=4");
     }
+    let hw_bvh = victory_shader::emit::host_hw_bvh_opcode();
+    if hw_bvh != 0 {
+        hash.update(b"VICTORY_HW_BVH=");
+        hash.update(&[hw_bvh]);
+        if !victory_shader::emit::bvh_va_cache_on() {
+            hash.update(b"VICTORY_BVH_VA_CACHE=0");
+        }
+    }
     for value in victory_shader::emit::host_settings() {
         hash.update(&value.to_le_bytes());
     }

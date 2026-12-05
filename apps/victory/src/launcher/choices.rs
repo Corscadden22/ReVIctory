@@ -64,8 +64,6 @@ const GPU_OPT: Set = &[
     ("VICTORY_NATIVE_FP16", "1"),
     ("VICTORY_MESH_SPLIT", "0"),
     ("VICTORY_JOIN_BORROW", "1"),
-    ("VICTORY_POOL_BLOCK_MB", "16"),
-    ("VICTORY_RIPE_BLOCKS", "4"),
     ("VICTORY_RECOMP", "2"),
 ];
 const GPU_OPT_NO_RT: Set = &[("VICTORY_RT_PRESET", "nort")];

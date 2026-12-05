@@ -312,7 +312,6 @@ if ($GpuOpt) {
     $settings.VICTORY_SHADER_OPT = '255'; $settings.VICTORY_FAST_MATH = '1'
     $settings.VICTORY_NATIVE_FP16 = '1'; $settings.VICTORY_MESH_SPLIT = '0'
     $settings.VICTORY_JOIN_BORROW = '1'
-    $settings.VICTORY_POOL_BLOCK_MB = '16'; $settings.VICTORY_RIPE_BLOCKS = '4'
     $settings.VICTORY_RECOMP = '2'
     if (-not $RayTracing) { $settings.VICTORY_RT_PRESET = 'nort' }
 }

@@ -2641,6 +2641,7 @@ impl State {
             self.host_pipeline = p.pso.as_raw() as usize;
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
+            list.time_pipeline(&p.name);
         }
         for stage in &p.stages {
             let t = stage.translated();
@@ -2680,7 +2681,8 @@ impl State {
             let writes = (t.stores || !write_skip())
                 && !crate::pipeline::builder_quarantined(self.pipeline as This);
             // Title memory by address: what the shader finds it by.
-            let memory = if t.host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY) {
+            let needs_vas = t.host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY_VAS);
+            let memory = if t.host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY) || needs_vas {
                 // Only through a store by address: what it stores through
                 // views is declared with them.
                 let use_ = if crate::pipeline::is_builder(self.pipeline as This) || writes && t.stores_by_address {
@@ -2692,6 +2694,10 @@ impl State {
                     once!("a shader that reads title memory by address without a view heap to hold its views: the draw is dropped");
                     return false;
                 };
+                if needs_vas && ready.vas.is_none() {
+                    once!("a shader requires the AMD hardware BVH page VA table, which is unavailable: the draw is dropped");
+                    return false;
+                }
                 Some(ready)
             } else {
                 None
@@ -2749,6 +2755,13 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && slot == victory_shader::emit::SLOT_MEMORY_VAS {
+                        // Ours: the page GPU VA table for AMD hardware BVH.
+                        if let Some(vas) = memory.as_ref().and_then(|m| m.vas) {
+                            self.set_root_view(list, compute, param, RootKind::Srv, vas);
+                        }
+                        continue;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_STRIDES {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
@@ -2803,6 +2816,15 @@ impl State {
                     // Ours: where shaders note the pages they found empty.
                     // (The buffer lives as long as the process and the list
                     // holds it.)
+                    if let Some(m) = &memory {
+                        self.set_root_view(list, compute, param, RootKind::Uav, m.faults);
+                    }
+                    continue;
+                }
+                if slot == victory_shader::emit::SLOT_AMD_EXT {
+                    // AMD shader-extension magic UAV (`u0, space2147420894`):
+                    // intercepted at PSO compile time and never dereferenced by
+                    // the GPU, but D3D12 requires a valid bound root descriptor.
                     if let Some(m) = &memory {
                         self.set_root_view(list, compute, param, RootKind::Uav, m.faults);
                     }
@@ -4344,7 +4366,10 @@ impl State {
         }
         let stage = p.stages.first()?;
         let builder = crate::pipeline::is_builder(self.pipeline as This);
-        if !builder && !stage.translated().host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY) {
+        if !builder
+            && !stage.translated().host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY)
+            && !stage.translated().host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY_VAS)
+        {
             return None;
         }
         let kind = if builder { Kind::Builder } else { Kind::Traces };

@@ -2977,11 +2977,12 @@ fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64) {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = crate::host::now_ms();
     let last = LAST.load(Relaxed);
+    let repack_pct = u128::from(crate::vram::target_percent());
     if !crate::vram::repack_on()
         || block == 0
-        || now < last + 500
-        || u128::from(used) * 100 < u128::from(budget) * 80
-        || sparse_holes < 4 * block
+        || now < last + 1500
+        || u128::from(used) * 100 < u128::from(budget) * repack_pct
+        || sparse_holes < 8 * block
         || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err()
     {
         return;
