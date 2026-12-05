@@ -1,4 +1,4 @@
-﻿//! The host GPU: one D3D12 device and direct queue (decision 0007), and a
+//! The host GPU: one D3D12 device and direct queue (decision 0007), and a
 //! window to present on.
 //!
 //! shortcut: every submission is waited for, so CPU and GPU never overlap
@@ -10258,7 +10258,7 @@ pub(crate) fn load_app_icon(small: bool) -> HICON {
         };
         LoadImageW(
             Some(module.into()),
-            PCWSTR(1 as *const u16),
+            PCWSTR(std::ptr::without_provenance(1)),
             IMAGE_ICON,
             cx,
             cy,
