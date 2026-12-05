@@ -554,24 +554,19 @@ pub fn run(
         // unnecessary RAM/VRAM over-allocation on 16 GB cards too.
         if std::env::var_os("VICTORY_TITLE_TEX_POOL_MB").is_none() {
             let vram_mb = victory_hle::dedicated_vram_mb();
-            let series_s = matches!(console, Console::SeriesS);
             let mut auto_pool_mb: Option<u32> = match vram_mb {
-                // Series X (Anaconda) asserts if its TileHeap hits 100% below
-                // 2,048 MB during heavy streaming; Series S fits in 1,536 MB.
-                1..=8192 => Some(if series_s { 1536 } else { 2048 }),
+                1..=8192 => Some(1536),
                 8193..=10240 => Some(2048),
                 10241..=12288 => Some(2560),
-                12289..=16896 => Some(if series_s { 2048 } else { 3600 }),
+                12289..=16896 => Some(3600),
                 _ => None,
             };
             // On PCs with <= 16 GiB physical RAM, also cap the title texture
-            // pool to 2,048 MB (1,536 MB on Series S) so CPU working set +
-            // WDDM commit stay safe.
+            // pool to 2,048 MB so CPU working set + WDDM commit stay safe.
             if let Some(ram_mb) = total_ram_mb()
                 && ram_mb <= 17_408
             {
-                let cap = if series_s { 1536 } else { 2048 };
-                auto_pool_mb = Some(auto_pool_mb.map_or(cap, |mb| mb.min(cap)));
+                auto_pool_mb = Some(auto_pool_mb.map_or(2048, |mb| mb.min(2048)));
             }
             if let Some(mb) = auto_pool_mb {
                 // SAFETY: set once on the main startup thread before the title
