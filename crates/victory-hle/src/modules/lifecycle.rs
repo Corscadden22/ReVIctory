@@ -407,11 +407,14 @@ extern "system" fn window_proc(
         }
     }
     // Auto-hide the Windows cursor inside the game window's client area while
-    // GTA mouse-look lock (`~` / `F2`), Free-Cam mouse aim, or physical
-    // controller usage is active, and restore it immediately when released.
+    // GTA mouse-look lock (`~` / `F2`), Free-Cam mouse aim, physical
+    // controller usage or the menu's "Hide cursor" is active, and restore it
+    // immediately when released.
     if message == wm::WM_SETCURSOR && (lparam as u32 & 0xFFFF) == wm::HTCLIENT {
         static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
-        if super::gameinput::cursor_locked() && !victory_gpu::phone_screen::is_capturing_input() {
+        if (super::gameinput::cursor_locked() || victory_gpu::overlay::hide_cursor())
+            && !victory_gpu::phone_screen::is_capturing_input()
+        {
             CURSOR_HIDDEN.store(true, Ordering::Relaxed);
             // SAFETY: hides the cursor only inside our client area on the UI thread.
             unsafe { wm::SetCursor(std::ptr::null_mut()) };

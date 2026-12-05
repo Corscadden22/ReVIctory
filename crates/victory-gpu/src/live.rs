@@ -572,6 +572,20 @@ pub(crate) fn set_hud_corner(corner: HudCorner) {
     }
 }
 
+/// The cursor is hidden inside the window, except while the menu has the
+/// mouse (`VICTORY_HIDE_CURSOR` if set; else what the menu saved last; off
+/// by default). Saved when changed in the menu.
+pub(crate) static HIDE_CURSOR: LiveBool = LiveBool::new("VICTORY_HIDE_CURSOR", || {
+    match std::env::var_os("VICTORY_HIDE_CURSOR") {
+        Some(v) => v != "0",
+        None => crate::overlay::saved("hide_cursor").is_some_and(|v| v == "1"),
+    }
+});
+
+fn hide_cursor_changed() {
+    crate::overlay::save("hide_cursor", if HIDE_CURSOR.get() { "1" } else { "0" });
+}
+
 /// FSR frame generation (`crate::framegen`): `VICTORY_FSR_FRAMEGEN` if set;
 /// else what the menu saved last; off by default. It switches live once the
 /// swap chain is FFX's (made at the start when asked for and the DLL is
@@ -851,7 +865,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 44] = [
+    static ENTRIES: [Entry; 45] = [
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -1117,6 +1131,13 @@ pub(crate) fn entries() -> &'static [Entry] {
             description: "Adjusts the height of the F1 menu when using Floating Window mode (also resizable by dragging its bottom edge or corner). Remembered for future runs.",
             kind: number(&MENU_HEIGHT, 380.0, 1000.0, 0, "px"),
             apply: Some(menu_height_changed),
+        },
+        Entry {
+            group: "Overlay",
+            label: "Hide cursor",
+            description: "Hides the mouse cursor inside the game window. It still shows while the F1 drawer is open. Remembered for future runs.",
+            kind: Kind::Bool(&HIDE_CURSOR),
+            apply: Some(hide_cursor_changed),
         },
         Entry {
             group: "Overlay",
