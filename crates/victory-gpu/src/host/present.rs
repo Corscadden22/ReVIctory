@@ -667,12 +667,12 @@ impl Host {
             if let Some(fg) = p.dlss_fg.as_mut() {
                 fg.resizing();
             }
+            // SAFETY: no back buffer is held; every submission was waited for.
             let flags = if p.allow_tearing {
                 DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
             } else {
                 DXGI_SWAP_CHAIN_FLAG(0)
             };
-            // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain.ResizeBuffers(
                     BUFFERS,

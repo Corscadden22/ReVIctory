@@ -1178,7 +1178,6 @@ pub(crate) unsafe fn texture(
     let mut info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
     if info.SizeInBytes == u64::MAX || info.Alignment != d.Alignment || (try_small && info.SizeInBytes >= (64 << 10)) {
         d.Alignment = 0;
-        // SAFETY: `device` is a valid D3D12 device and `d` is a valid resource description.
         info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
     }
     if info.SizeInBytes == u64::MAX {

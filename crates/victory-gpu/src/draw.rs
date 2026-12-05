@@ -6925,8 +6925,6 @@ fn host_signature(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignat
     // SAFETY: D3D12 command signatures are immutable, free-threaded COM objects
     // that live for the duration of the process once created.
     unsafe impl Send for SyncSig {}
-    // SAFETY: D3D12 command signatures are immutable, free-threaded COM objects
-    // that live for the duration of the process once created.
     unsafe impl Sync for SyncSig {}
 
     thread_local! {

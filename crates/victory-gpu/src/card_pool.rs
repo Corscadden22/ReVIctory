@@ -116,7 +116,7 @@ impl Pool {
         }
         self.blocks = new_blocks;
         if !dropped.is_empty() {
-            for (_, block_idx, _, _) in self.live.values_mut() {
+            for (_, (_, block_idx, _, _)) in self.live.iter_mut() {
                 *block_idx = remap[*block_idx];
             }
         }
@@ -279,7 +279,6 @@ mod tests {
             Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
         };
         let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: `host.device` is a valid D3D12 device and `desc` is a valid buffer heap descriptor.
         unsafe { host.device.CreateHeap(&desc, &mut heap) }.unwrap();
         pool.blocks.push(Block {
             heap: heap.unwrap(),
@@ -299,10 +298,7 @@ mod tests {
         let Some(host) = crate::host::host() else {
             return;
         };
-        let at = |r: &ID3D12Resource| {
-            // SAFETY: `r` is a valid placed D3D12 buffer resource.
-            unsafe { r.GetGPUVirtualAddress() }
-        };
+        let at = |r: &ID3D12Resource| unsafe { r.GetGPUVirtualAddress() };
         let held = buffer(&host.device, 64 << 10).expect("placed");
         let place = at(&held);
         // Many more while it is held: none lands on its slot.

@@ -625,9 +625,9 @@ pub fn run(
     #[cfg(windows)]
     if execute {
         let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
         // (Series S: the title fits its interface to the output itself.)
         let own_interface = matches!(console, Console::SeriesS);
-        // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::resolution::apply_asked(image.base(), size, fsr.is_none(), own_interface) };
     }
     // Experimental glass screen-space reflections (VICTORY_GLASS_SSR=1):
@@ -639,11 +639,9 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::glass_ssr::apply_asked(image.base(), size) };
         // Opt-in PC ray-tracing GI preset tuning (VICTORY_RT_PRESET=balanced|performance).
-        // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::rt_preset::apply_asked(image.base(), size) };
         // Opt-in persistent LOD and culling overrides (VICTORY_LOD_SCALE,
         // VICTORY_SMALL_CULL, VICTORY_VEHICLE_LOD_BIAS; each off without it).
-        // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::detail::apply_asked(image.base(), size) };
     }
     // The title's pad effects on a DualSense or DualShock 4

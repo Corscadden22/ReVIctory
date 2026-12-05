@@ -522,10 +522,10 @@ fn versions(query: Call, device: &ID3D12Device) -> Vec<(u64, String)> {
         .zip(names)
         .take(count as usize)
         .filter(|(_, n)| !n.is_null())
+        // SAFETY: NUL-terminated names the DLL keeps.
         .map(|(id, n)| {
             (
                 id,
-                // SAFETY: `n` was filtered non-null and points to a NUL-terminated string kept by the DLL.
                 unsafe { CStr::from_ptr(n) }.to_string_lossy().into_owned(),
             )
         })

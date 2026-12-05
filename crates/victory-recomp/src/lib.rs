@@ -791,8 +791,6 @@ mod tests {
         }
 
         const ORIG: [u8; 16] = [0x48, 0x83, 0xec, 0x28, 0x31, 0xc0, 0x48, 0x83, 0xc4, 0x28, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc];
-        // SAFETY: allocates an RWX test region with `VirtualAlloc`, installs a detour onto `ORIG` within bounds,
-        // invokes it via the matching `extern "win64"` signature, and releases the region before returning.
         unsafe {
             let mem = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             assert!(!mem.is_null());
