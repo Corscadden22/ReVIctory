@@ -2030,44 +2030,308 @@ pub(crate) fn rec_mark(ctx: &egui::Context, text: &str) {
         });
 }
 
-/// An achievement just reached (`crate::achieve`): a card at the top right of
-/// the picture for a few seconds, its chime already played.
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn ease_in_cubic(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0);
+    u * u * u
+}
+
+fn ease_out_back(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    const C1: f32 = 1.70158;
+    const C3: f32 = C1 + 1.0;
+    1.0 + C3 * u * u * u + C1 * u * u
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let u = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Paints a crisp vector trophy cup centered at `center` within a `size x size`
+/// box so Xbox and PS5 popups never rely on missing font emoji glyphs.
+fn paint_trophy_cup(p: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let pt = |nx: f32, ny: f32| pos2(center.x + nx * size, center.y + ny * size);
+    let handle_w = (size * 0.085).max(1.25);
+
+    // Left and right curved handles behind the bowl.
+    let left_handle = vec![
+        pt(-0.27, -0.31),
+        pt(-0.45, -0.29),
+        pt(-0.47, -0.13),
+        pt(-0.37, 0.01),
+        pt(-0.20, 0.05),
+    ];
+    let right_handle = vec![
+        pt(0.27, -0.31),
+        pt(0.45, -0.29),
+        pt(0.47, -0.13),
+        pt(0.37, 0.01),
+        pt(0.20, 0.05),
+    ];
+    p.add(egui::Shape::line(left_handle, Stroke::new(handle_w, color)));
+    p.add(egui::Shape::line(right_handle, Stroke::new(handle_w, color)));
+
+    // Top rim bar.
+    p.rect_filled(Rect::from_min_max(pt(-0.33, -0.44), pt(0.33, -0.36)), (size * 0.03).max(0.5), color);
+
+    // Tapered chalice bowl.
+    let bowl = vec![
+        pt(-0.30, -0.37),
+        pt(0.30, -0.37),
+        pt(0.27, -0.10),
+        pt(0.20, 0.07),
+        pt(0.09, 0.16),
+        pt(-0.09, 0.16),
+        pt(-0.20, 0.07),
+        pt(-0.27, -0.10),
+    ];
+    p.add(egui::Shape::convex_polygon(bowl, color, Stroke::NONE));
+
+    // Slender stem.
+    p.rect_filled(Rect::from_min_max(pt(-0.075, 0.13), pt(0.075, 0.32)), 0.0, color);
+
+    // Stepped pedestal & base plinth.
+    p.rect_filled(Rect::from_min_max(pt(-0.19, 0.30), pt(0.19, 0.38)), (size * 0.025).max(0.5), color);
+    p.rect_filled(Rect::from_min_max(pt(-0.31, 0.38), pt(0.31, 0.46)), (size * 0.03).max(0.5), color);
+}
+
+/// Paints a soft diagonal gloss sheen clipped to `clip`.
+fn paint_sheen(p: &egui::Painter, clip: Rect, progress: f32, alpha: f32) {
+    if !(0.0..=1.0).contains(&progress) || alpha <= 0.004 {
+        return;
+    }
+    let clipped = p.with_clip_rect(clip);
+    let span = clip.width() + clip.height() * 1.4;
+    let x = clip.left() - clip.height() * 0.7 + span * progress;
+    let band = (clip.height() * 0.62).max(28.0);
+    let slant = clip.height() * 0.42;
+    let poly = vec![
+        pos2(x, clip.top() - 2.0),
+        pos2(x + band, clip.top() - 2.0),
+        pos2(x + band - slant, clip.bottom() + 2.0),
+        pos2(x - slant, clip.bottom() + 2.0),
+    ];
+    clipped.add(egui::Shape::convex_polygon(poly, rgba_f(255, 255, 255, alpha), Stroke::NONE));
+}
+
+/// Animated Xbox Series X|S style achievement popup (bottom-center expanding pill).
+fn draw_xbox_toast(ctx: &egui::Context, entry: &crate::achieve::Entry, elapsed: f32, duration: f32) {
+    let screen = ctx.content_rect();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("victory achievement")));
+    let t = elapsed.clamp(0.0, duration);
+
+    let title = if entry.platinum { "All achievements unlocked" } else { "Achievement unlocked" };
+    let subtitle = if entry.points > 0 { format!("{} - {}", entry.points, entry.name) } else { entry.name.clone() };
+
+    let title_font = FontId::proportional(17.0);
+    let sub_font = FontId::proportional(15.0);
+    let g_font = FontId::proportional(10.5);
+
+    let title_w = p.layout_no_wrap(title.to_owned(), title_font.clone(), Color32::WHITE).size().x;
+    let sub_w = p.layout_no_wrap(subtitle.clone(), sub_font.clone(), Color32::WHITE).size().x
+        + if entry.points > 0 { 22.0 } else { 0.0 };
+
+    let height = 68.0f32;
+    let max_w = (screen.width() - 64.0).clamp(320.0, 600.0);
+    let target_w = (height + 18.0 + title_w.max(sub_w) + 34.0).clamp(360.0, max_w);
+
+    // Phase 1: circle pop-in -> Phase 2: pill unfurls outward -> Phase 3: collapse -> pop-out.
+    let pop_in = (t / 0.34).clamp(0.0, 1.0);
+    let pop_out = ((t - (duration - 0.28)) / 0.28).clamp(0.0, 1.0);
+    let scale = if t < 0.34 {
+        0.18 + 0.82 * ease_out_back(pop_in)
+    } else if pop_out > 0.0 {
+        1.0 - 0.72 * ease_in_cubic(pop_out)
+    } else {
+        1.0
+    };
+    let alpha = (smoothstep(0.0, 0.14, t) * (1.0 - pop_out)).clamp(0.0, 1.0);
+    if alpha <= 0.005 || scale <= 0.05 {
+        return;
+    }
+
+    let expand_in = ease_out_cubic(((t - 0.24) / 0.48).clamp(0.0, 1.0));
+    let expand_out = 1.0 - ease_in_cubic(((t - (duration - 0.72)) / 0.44).clamp(0.0, 1.0));
+    let expand = expand_in.min(expand_out);
+
+    let text_in = ease_out_cubic(((t - 0.42) / 0.32).clamp(0.0, 1.0));
+    let text_out = 1.0 - ease_in_cubic(((t - (duration - 0.80)) / 0.26).clamp(0.0, 1.0));
+    let text_alpha = (text_in.min(text_out) * alpha).clamp(0.0, 1.0);
+    let text_slide = (1.0 - text_in) * 12.0;
+
+    let cur_h = height * scale;
+    let cur_r = cur_h * 0.5;
+    let cur_w = cur_h + (target_w - height) * expand * scale.min(1.0);
+
+    let cx = screen.center().x;
+    let cy = screen.bottom() - 44.0 - height * 0.5;
+    let pill = Rect::from_center_size(pos2(cx, cy), vec2(cur_w, cur_h));
+    let circle_ctr = pos2(pill.left() + cur_r, cy);
+
+    // Subtle expanding halo ring when the emblem pops in.
+    if (0.08..0.64).contains(&t) {
+        let ru = ((t - 0.08) / 0.56).clamp(0.0, 1.0);
+        let ring_r = cur_r * (1.0 + 0.55 * ease_out_cubic(ru));
+        let ring_a = (1.0 - ru) * (1.0 - ru) * 0.46 * alpha;
+        p.circle_stroke(circle_ctr, ring_r, Stroke::new(2.0_f32, rgba_f(95, 165, 255, ring_a)));
+    }
+
+    // Soft layered drop shadow underneath the pill.
+    p.rect_filled(pill.translate(vec2(0.0, 4.0)).expand(2.5), cur_r + 2.5, rgba_f(0, 6, 18, 0.34 * alpha));
+    p.rect_filled(pill.translate(vec2(0.0, 2.0)).expand(0.5), cur_r + 0.5, rgba_f(0, 8, 24, 0.28 * alpha));
+
+    // Royal Xbox blue pill body (#0F387A).
+    p.rect_filled(pill, cur_r, rgba_f(15, 56, 122, 0.96 * alpha));
+
+    // Diagonal sheen sweep right after opening.
+    if (0.72..1.42).contains(&t) {
+        let sp = (t - 0.72) / 0.70;
+        let sa = (sp * std::f32::consts::PI).sin() * 0.11 * alpha;
+        paint_sheen(&p, pill, sp, sa);
+    }
+
+    // Subtle crisp outer highlight rim.
+    p.rect_stroke(pill, cur_r, Stroke::new(1.0_f32, rgba_f(115, 175, 255, 0.22 * alpha)), StrokeKind::Inside);
+
+    // Left vibrant blue circular trophy emblem (#1456B8).
+    p.circle_filled(circle_ctr, cur_r, rgba_f(20, 86, 184, 0.99 * alpha));
+    p.circle_filled(circle_ctr, cur_r * 0.84, rgba_f(34, 108, 212, 0.28 * alpha));
+    if entry.platinum {
+        p.circle_stroke(circle_ctr, cur_r - 1.2, Stroke::new(2.0_f32, rgba_f(255, 218, 110, 0.88 * alpha)));
+    }
+
+    // Pure white vector trophy cup inside the emblem circle.
+    paint_trophy_cup(&p, circle_ctr, cur_h * 0.50, rgba_f(255, 255, 255, alpha));
+
+    // Text block clipped neatly inside the expanding pill body.
+    if text_alpha > 0.01 && pill.width() > cur_h + 18.0 {
+        let text_clip = Rect::from_min_max(
+            pos2(pill.left() + cur_h + 6.0, pill.top()),
+            pos2(pill.right() - 14.0, pill.bottom()),
+        );
+        let tp = p.with_clip_rect(text_clip);
+        let base_x = pill.left() + cur_h + 18.0 - text_slide;
+
+        let title_galley = tp.layout_no_wrap(title.to_owned(), title_font, rgba_f(255, 255, 255, text_alpha));
+        let title_pos = pos2(base_x, cy - 11.0 - title_galley.size().y * 0.5);
+        tp.galley(title_pos, title_galley, Color32::TRANSPARENT);
+
+        let sub_y = cy + 12.5;
+        let mut sub_x = base_x;
+        if entry.points > 0 {
+            let badge_ctr = pos2(base_x + 7.8, sub_y);
+            tp.circle_filled(badge_ctr, 7.8, rgba_f(246, 250, 255, text_alpha));
+            let g_galley = tp.layout_no_wrap("G".to_owned(), g_font, rgba_f(15, 56, 122, text_alpha));
+            tp.galley(badge_ctr - g_galley.size() * 0.5 + vec2(0.2, 0.2), g_galley, Color32::TRANSPARENT);
+            sub_x += 21.0;
+        }
+        let sub_galley = tp.layout_no_wrap(subtitle, sub_font, rgba_f(232, 241, 255, text_alpha));
+        let sub_pos = pos2(sub_x, sub_y - sub_galley.size().y * 0.5);
+        tp.galley(sub_pos, sub_galley, Color32::TRANSPARENT);
+    }
+}
+
+/// Animated PlayStation 5 style trophy popup (top-right dark frosted slide-in card).
+fn draw_ps5_toast(ctx: &egui::Context, entry: &crate::achieve::Entry, elapsed: f32, duration: f32) {
+    let screen = ctx.content_rect();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("victory achievement")));
+    let t = elapsed.clamp(0.0, duration);
+
+    let enter = ease_out_cubic((t / 0.40).clamp(0.0, 1.0));
+    let exit = ease_in_cubic(((t - (duration - 0.42)) / 0.42).clamp(0.0, 1.0));
+    let alpha = (ease_out_cubic((t / 0.26).clamp(0.0, 1.0)) * (1.0 - exit)).clamp(0.0, 1.0);
+    if alpha <= 0.005 {
+        return;
+    }
+    let slide_x = (1.0 - enter) * 76.0 + exit * 76.0;
+
+    let title_font = FontId::proportional(17.0);
+    let sub_font = FontId::proportional(13.5);
+    let subtitle = if entry.platinum { "Platinum trophy earned!" } else { "Trophy earned!" };
+
+    let title_w = p.layout_no_wrap(entry.name.clone(), title_font.clone(), Color32::WHITE).size().x + 22.0;
+    let sub_w = p.layout_no_wrap(subtitle.to_owned(), sub_font.clone(), Color32::WHITE).size().x;
+
+    let height = 72.0f32;
+    let corner = 12.0f32;
+    let max_w = (screen.width() - 64.0).clamp(320.0, 540.0);
+    let width = (14.0 + 46.0 + 14.0 + title_w.max(sub_w) + 28.0).clamp(360.0, max_w);
+
+    let card = Rect::from_min_size(
+        pos2(screen.right() - 28.0 - width + slide_x, screen.top() + 28.0),
+        vec2(width, height),
+    );
+
+    // Metallic trophy tier palette (Bronze / Silver / Gold / Platinum).
+    let (tr, tg, tb) = if entry.platinum {
+        (190, 232, 255)
+    } else if entry.points >= 50 {
+        (232, 194, 92)
+    } else if entry.points >= 25 {
+        (208, 216, 228)
+    } else {
+        (206, 138, 102)
+    };
+
+    // Soft layered drop shadow.
+    p.rect_filled(card.translate(vec2(0.0, 5.0)).expand(3.0), corner + 3.0, rgba_f(0, 0, 0, 0.30 * alpha));
+    p.rect_filled(card.translate(vec2(0.0, 2.0)).expand(1.0), corner + 1.0, rgba_f(0, 0, 0, 0.26 * alpha));
+
+    // Dark frosted PS5 charcoal card (#1C1E24).
+    p.rect_filled(card, corner, rgba_f(28, 30, 36, 0.94 * alpha));
+
+    // Subtle sheen sweep across the dark card.
+    if (0.32..1.06).contains(&t) {
+        let sp = (t - 0.32) / 0.74;
+        let sa = (sp * std::f32::consts::PI).sin() * 0.085 * alpha;
+        paint_sheen(&p, card, sp, sa);
+    }
+
+    // Crisp hairline border + subtle top-edge light catch.
+    p.rect_stroke(card, corner, Stroke::new(1.0_f32, rgba_f(255, 255, 255, 0.14 * alpha)), StrokeKind::Inside);
+
+    // Left framed trophy tile (46x46 rounded square).
+    let tile = Rect::from_min_size(pos2(card.left() + 14.0, card.center().y - 23.0), vec2(46.0, 46.0));
+    p.rect_filled(tile, 7.0, rgba_f(14, 18, 28, 0.98 * alpha));
+    p.circle_filled(tile.center(), 18.0, rgba_f(tr, tg, tb, 0.16 * alpha));
+    p.rect_stroke(tile, 7.0, Stroke::new(1.2_f32, rgba_f(tr, tg, tb, 0.58 * alpha)), StrokeKind::Inside);
+    paint_trophy_cup(&p, tile.center(), 24.0, rgba_f(tr, tg, tb, 0.96 * alpha));
+
+    // Text block clipped inside card.
+    let text_x = tile.right() + 14.0;
+    let text_clip = Rect::from_min_max(pos2(text_x - 2.0, card.top()), pos2(card.right() - 14.0, card.bottom()));
+    let tp = p.with_clip_rect(text_clip);
+
+    // Upper row: small inline metallic trophy icon + achievement name.
+    let title_y = card.center().y - 11.0;
+    let mini_ctr = pos2(text_x + 7.5, title_y + 0.5);
+    paint_trophy_cup(&tp, mini_ctr, 15.5, rgba_f(tr, tg, tb, alpha));
+    let title_galley = tp.layout_no_wrap(entry.name.clone(), title_font, rgba_f(242, 245, 250, alpha));
+    tp.galley(pos2(text_x + 21.0, title_y - title_galley.size().y * 0.5), title_galley, Color32::TRANSPARENT);
+
+    // Lower row: muted PS5 "Trophy earned!" subtitle.
+    let sub_y = card.center().y + 13.0;
+    let sub_galley = tp.layout_no_wrap(subtitle.to_owned(), sub_font, rgba_f(152, 158, 170, alpha));
+    tp.galley(pos2(text_x, sub_y - sub_galley.size().y * 0.5), sub_galley, Color32::TRANSPARENT);
+}
+
+/// An achievement just reached (`crate::achieve`): animated Xbox (bottom-center)
+/// or PS5 (top-right) popup with its matching chime already playing.
 pub(crate) fn achievement_toast(ctx: &egui::Context) {
-    let Some(toast) = crate::achieve::toast() else { return };
-    let entry = &toast.entry;
-    let width = if entry.platinum { 430.0 } else { 370.0 };
-    egui::Area::new(egui::Id::new("victory achievement"))
-        .anchor(Align2::RIGHT_TOP, vec2(-18.0, 18.0))
-        .order(egui::Order::Foreground)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let resp = egui::Frame::new()
-                .fill(GLASS_PANEL)
-                .stroke(Stroke::new(1.0f32, ROSE_BORDER))
-                .corner_radius(2.0)
-                .inner_margin(Margin { left: 13, right: 12, top: 9, bottom: 9 })
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
-                    ui.horizontal(|ui| {
-                        let (mark, _) = ui.allocate_exact_size(vec2(3.0, 12.0), Sense::hover());
-                        ui.painter().rect_filled(mark, 0.0, ROSE);
-                        let heading = if entry.platinum { "PLATINUM · EVERY ACHIEVEMENT" } else { "ACHIEVEMENT UNLOCKED" };
-                        ui.label(RichText::new(heading).size(9.5).strong().monospace().color(ROSE_TEXT));
-                        if !entry.platinum && entry.points > 0 {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{} PTS", entry.points)).size(9.5).strong().monospace().color(ROSE_TEXT));
-                            });
-                        }
-                    });
-                    ui.label(RichText::new(&entry.name).size(14.0).strong().color(TEXT));
-                    if !entry.about.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(&entry.about).size(10.5).color(DIM)).wrap());
-                    }
-                })
-                .response;
-            ui.painter().rect_filled(Rect::from_min_size(resp.rect.min, vec2(2.0, resp.rect.height())), 0.0, ROSE);
-        });
+    let Some(active) = crate::achieve::toast_frame() else { return };
+    match active.toast.style {
+        crate::achieve::ResolvedStyle::Xbox => {
+            draw_xbox_toast(ctx, &active.toast.entry, active.elapsed, active.duration);
+        }
+        crate::achieve::ResolvedStyle::Ps5 => {
+            draw_ps5_toast(ctx, &active.toast.entry, active.elapsed, active.duration);
+        }
+    }
 }
 
 // ============================================================================
@@ -2924,6 +3188,67 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
                 }
             });
         });
+
+    section_label(ui, "Notification Popup");
+    let cur_style = crate::achieve::toast_style();
+    let style_active = glass_row(
+        ui,
+        state,
+        "achievements.popup_style",
+        "Popup style",
+        Some(("Xbox (bottom-center) · PS5 (top-right) · Auto follows controller prompts", DIM)),
+        Some(("LIVE", TEAL_SOFT, TEAL)),
+        cur_style != crate::achieve::ToastStyle::Auto,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for option in crate::achieve::ToastStyle::ALL {
+                    if ui
+                        .selectable_label(cur_style == option, RichText::new(option.label()).size(11.0).strong())
+                        .clicked()
+                    {
+                        crate::achieve::set_toast_style(option);
+                    }
+                }
+            });
+        },
+    );
+    if style_active {
+        *inspector = InspectorInfo {
+            title: "Achievement Popup Style".to_owned(),
+            body: "Choose between the bottom-center animated Xbox Series X|S pill, the top-right animated PS5 trophy card, or Auto (follows VICTORY_PROMPTS). Saved in overlay.txt; VICTORY_ACHIEVEMENT_STYLE overrides at launch.".to_owned(),
+            reset_entry: None,
+        };
+    }
+
+    let preview_active = glass_row(
+        ui,
+        state,
+        "achievements.popup_preview",
+        "Test notification",
+        Some(("Preview the animation and chime live without unlocking anything", DIM)),
+        None,
+        false,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if chip_button(ui, "Test Xbox", false, true).clicked() {
+                    crate::achieve::trigger_preview(Some(crate::achieve::ToastStyle::Xbox));
+                }
+                if chip_button(ui, "Test PS5", false, true).clicked() {
+                    crate::achieve::trigger_preview(Some(crate::achieve::ToastStyle::Ps5));
+                }
+            });
+        },
+    );
+    if preview_active {
+        *inspector = InspectorInfo {
+            title: "Test Achievement Popup".to_owned(),
+            body: "Plays a sample Xbox (bottom-center) or PS5 (top-right) animated popup with its unlock sound immediately. Does not modify achievements.txt.".to_owned(),
+            reset_entry: None,
+        };
+    }
+
     if list.is_empty() {
         ui.add_space(4.0);
         note(
@@ -7330,6 +7655,47 @@ pub(crate) mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn animated_achievement_toasts_render_cleanly_in_both_styles() {
+        let ctx = egui::Context::default();
+        apply_style(&ctx);
+        let entries = [
+            crate::achieve::Entry {
+                id: 1,
+                points: 20,
+                name: "Sound the Alarm!".to_owned(),
+                about: "Sample Xbox achievement.".to_owned(),
+                platinum: false,
+            },
+            crate::achieve::Entry {
+                id: 2,
+                points: 0,
+                name: "1 down, lots more to go!".to_owned(),
+                about: "Sample PS5 platinum.".to_owned(),
+                platinum: true,
+            },
+        ];
+        for entry in &entries {
+            for &t in &[0.02_f32, 0.25, 0.55, 1.0, 3.0, 5.7, 6.2] {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1920.0, 1080.0))),
+                    ..Default::default()
+                };
+                let xbox_out = ctx.run(input.clone(), |ctx| {
+                    draw_xbox_toast(ctx, entry, t, 6.5);
+                });
+                let xbox_tris = ctx.tessellate(xbox_out.shapes, xbox_out.pixels_per_point);
+                assert!(!xbox_tris.is_empty(), "xbox toast produced no geometry at t={t}");
+
+                let ps5_out = ctx.run(input, |ctx| {
+                    draw_ps5_toast(ctx, entry, t.min(5.9), 6.0);
+                });
+                let ps5_tris = ctx.tessellate(ps5_out.shapes, ps5_out.pixels_per_point);
+                assert!(!ps5_tris.is_empty(), "ps5 toast produced no geometry at t={t}");
             }
         }
     }

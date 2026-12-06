@@ -824,11 +824,12 @@ impl Panel {
             overlay::hud_shown(),
             overlay::speedo_shown(),
         );
-        // Not over the menu: the drawer has the picture's side and the
-        // pointer, and the card would cover it. The ID is what the drawn
-        // frame is for, so a card back to back with another draws at once
-        // instead of waiting for the numbers to change.
-        let toast = overlay::achievement_shown() && !menu && !picker;
+        // Gameplay toasts defer while the F1 menu or Account Picker is open;
+        // explicit preview toasts triggered from the Achievements tab render
+        // right away so the player can test both styles and sounds live.
+        let toast = overlay::achievement_shown()
+            && !picker
+            && (!menu || crate::achieve::toast_is_preview());
         let toast_id = if toast { crate::achieve::active_toast_id() } else { None };
         if !self.showing() {
             return false;
@@ -871,6 +872,7 @@ impl Panel {
             || self.fresh
             || speedo_dirty
             || banner_visible
+            || toast
             || self.primitives.is_empty()
             || self.drawn_for != drawn_for
             || marked

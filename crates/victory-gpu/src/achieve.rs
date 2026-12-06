@@ -18,15 +18,135 @@
 //! achievement is its number, `#<id>`, with no points.
 //!
 //! `VICTORY_ACHIEVEMENTS=0` turns all of it off (on by default);
-//! `VICTORY_ACHIEVEMENT_SOUND=0` keeps it silent; and
+//! `VICTORY_ACHIEVEMENT_SOUND=0` keeps it silent;
+//! `VICTORY_ACHIEVEMENT_STYLE=auto|xbox|ps5` selects the popup theme and sound
+//! (default `auto`, following `VICTORY_PROMPTS`); and
 //! `VICTORY_ACHIEVEMENTS_DIR` says where the file goes (tests, or a player
 //! who wants it elsewhere).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Embedded Xbox-style achievement unlock chime (44.1 kHz 16-bit stereo PCM WAV).
+pub(crate) const XBOX_WAV: &[u8] = include_bytes!("../assets/achieve-xbox.wav");
+/// Embedded PS5-style trophy unlock chime (44.1 kHz 16-bit stereo PCM WAV).
+pub(crate) const PS5_WAV: &[u8] = include_bytes!("../assets/achieve-ps5.wav");
+
+/// User-selectable notification popup & sound style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ToastStyle {
+    /// Follows `VICTORY_PROMPTS` (`playstation` → PS5, otherwise Xbox).
+    Auto = 0,
+    /// Bottom-center animated Xbox Series X|S pill with Xbox sound.
+    Xbox = 1,
+    /// Top-right animated PS5 dark trophy card with PS5 sound.
+    Ps5 = 2,
+}
+
+impl ToastStyle {
+    pub(crate) const ALL: [ToastStyle; 3] = [ToastStyle::Auto, ToastStyle::Xbox, ToastStyle::Ps5];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            ToastStyle::Auto => "Auto",
+            ToastStyle::Xbox => "Xbox",
+            ToastStyle::Ps5 => "PS5",
+        }
+    }
+
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            ToastStyle::Auto => "auto",
+            ToastStyle::Xbox => "xbox",
+            ToastStyle::Ps5 => "ps5",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Option<ToastStyle> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" => Some(ToastStyle::Auto),
+            "xbox" | "xb" | "xboxone" | "series" => Some(ToastStyle::Xbox),
+            "ps5" | "ps" | "ps4" | "playstation" | "dualsense" => Some(ToastStyle::Ps5),
+            _ => None,
+        }
+    }
+
+    const fn from_u8(v: u8) -> ToastStyle {
+        match v {
+            1 => ToastStyle::Xbox,
+            2 => ToastStyle::Ps5,
+            _ => ToastStyle::Auto,
+        }
+    }
+}
+
+/// Concrete resolved notification style (never `Auto`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedStyle {
+    Xbox,
+    Ps5,
+}
+
+static TOAST_STYLE: AtomicU8 = AtomicU8::new(ToastStyle::Auto as u8);
+
+fn toast_style_at_start() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let initial = std::env::var("VICTORY_ACHIEVEMENT_STYLE")
+            .ok()
+            .and_then(|v| ToastStyle::parse(&v))
+            .or_else(|| crate::overlay::saved("achievement_style").and_then(|v| ToastStyle::parse(&v)))
+            .unwrap_or(ToastStyle::Auto);
+        TOAST_STYLE.store(initial as u8, Relaxed);
+    });
+}
+
+/// Currently selected popup style preference (`Auto`, `Xbox`, or `PS5`).
+pub(crate) fn toast_style() -> ToastStyle {
+    toast_style_at_start();
+    ToastStyle::from_u8(TOAST_STYLE.load(Relaxed))
+}
+
+/// Sets the popup style preference and persists it to `overlay.txt`.
+pub(crate) fn set_toast_style(style: ToastStyle) {
+    toast_style_at_start();
+    if TOAST_STYLE.swap(style as u8, Relaxed) != style as u8 {
+        crate::overlay::save("achievement_style", style.key());
+        tracing::info!(style = style.key(), "achievements: popup style changed");
+    }
+}
+
+/// Resolves `style` against `VICTORY_PROMPTS` (`prompts_env`).
+pub(crate) fn resolve_style(style: ToastStyle, prompts_env: Option<&str>) -> ResolvedStyle {
+    match style {
+        ToastStyle::Xbox => ResolvedStyle::Xbox,
+        ToastStyle::Ps5 => ResolvedStyle::Ps5,
+        ToastStyle::Auto => {
+            let is_ps = prompts_env.is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "ps" | "ps4" | "ps5" | "playstation" | "dualsense" | "dualshock"
+                )
+            });
+            if is_ps {
+                ResolvedStyle::Ps5
+            } else {
+                ResolvedStyle::Xbox
+            }
+        }
+    }
+}
+
+/// Concrete style currently active for new achievement notifications.
+pub(crate) fn resolved_style() -> ResolvedStyle {
+    let prompts = std::env::var("VICTORY_PROMPTS").ok();
+    resolve_style(toast_style(), prompts.as_deref())
+}
 
 /// One achievement of the list.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,10 +160,22 @@ pub(crate) struct Entry {
     pub(crate) platinum: bool,
 }
 
-/// An achievement just reached, for the card on the picture.
+/// An achievement just reached, for the animated popup on the picture.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Toast {
     pub(crate) entry: Entry,
+    pub(crate) style: ResolvedStyle,
+    /// True for in-menu test previews (allowed over the F1 drawer and never
+    /// written to `achievements.txt`).
+    pub(crate) preview: bool,
+}
+
+/// Active toast together with its animation progress.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ActiveToast {
+    pub(crate) toast: Toast,
+    pub(crate) elapsed: f32,
+    pub(crate) duration: f32,
 }
 
 /// An achievement of an update's body.
@@ -480,6 +612,7 @@ fn completes_all(list: &[Entry], earned: &BTreeMap<u32, u64>, entry: &Entry) -> 
 /// Achievement `id` was reached: kept, said on the picture and heard, unless
 /// it was before.
 fn reach(update: &Update) {
+    let style = resolved_style();
     let (toast, all, earned) = {
         let mut s = lock();
         if s.earned.contains_key(&update.id) {
@@ -493,6 +626,8 @@ fn reach(update: &Update) {
                 platinum: all,
                 ..entry
             },
+            style,
+            preview: false,
         };
         s.toasts.push_back(toast.clone());
         // A card waits at most a few; a queue no one reads cannot grow.
@@ -507,20 +642,26 @@ fn reach(update: &Update) {
     {
         tracing::warn!(error = %e, file = %shown_path(&dir.join(EARNED_FILE)), "achievements: not written");
     }
-    chime(all);
+    chime(style);
 }
 
 impl State {
-    /// Seconds the card of `toast` stays up.
-    fn seconds(toast: &Toast) -> u64 {
-        if toast.entry.platinum { 12 } else { 8 }
+    /// Total duration the animated popup for `toast` stays up.
+    fn duration(toast: &Toast) -> Duration {
+        match (toast.style, toast.entry.platinum) {
+            (ResolvedStyle::Xbox, false) => Duration::from_millis(6_500),
+            (ResolvedStyle::Xbox, true) => Duration::from_millis(9_000),
+            (ResolvedStyle::Ps5, false) => Duration::from_millis(6_000),
+            (ResolvedStyle::Ps5, true) => Duration::from_millis(8_500),
+        }
     }
 
-    /// The card on the picture now, if its time is not up.
-    fn shown_now(&self) -> Option<&Toast> {
+    /// The card on the picture now and its elapsed time, if its time is not up.
+    fn shown_now(&self) -> Option<(&Toast, Duration)> {
         let (toast, at) = self.shown.as_ref()?;
-        if at.elapsed() < Duration::from_secs(Self::seconds(toast)) {
-            Some(toast)
+        let elapsed = at.elapsed();
+        if elapsed < Self::duration(toast) {
+            Some((toast, elapsed))
         } else {
             None
         }
@@ -529,32 +670,96 @@ impl State {
     /// The card to draw now: the one shown while it lasts, else the next one
     /// waiting. This takes nothing and starts no time: the panel asks every
     /// frame, also while the menu or the picker is open and drawing is
-    /// suppressed, and only [`State::take`] when a card is really drawn may
-    /// start its countdown.
+    /// suppressed, and only [`State::take_frame`] when a card is really drawn
+    /// may start its countdown.
     fn active(&self) -> Option<&Toast> {
-        self.shown_now().or_else(|| self.toasts.front())
+        self.shown_now().map(|(t, _)| t).or_else(|| self.toasts.front())
     }
 
     /// The card to draw now, taking the next waiting one and starting its
     /// time; only when it is drawn.
-    fn take(&mut self) -> Option<Toast> {
-        if let Some(toast) = self.shown_now() {
-            return Some(toast.clone());
+    fn take_frame(&mut self) -> Option<ActiveToast> {
+        if let Some((toast, elapsed)) = self.shown_now() {
+            return Some(ActiveToast {
+                duration: Self::duration(toast).as_secs_f32(),
+                elapsed: elapsed.as_secs_f32(),
+                toast: toast.clone(),
+            });
         }
         let next = self.toasts.pop_front()?;
+        let duration = Self::duration(&next).as_secs_f32();
         self.shown = Some((next.clone(), Instant::now()));
-        Some(next)
+        Some(ActiveToast {
+            toast: next,
+            elapsed: 0.0,
+            duration,
+        })
+    }
+
+    /// Queues or immediately displays a test preview toast without modifying `earned`.
+    fn queue_preview(&mut self, style: ResolvedStyle) {
+        let entry = match style {
+            ResolvedStyle::Xbox => Entry {
+                id: 0,
+                points: 20,
+                name: "Sound the Alarm!".to_owned(),
+                about: "Sample Xbox achievement notification preview.".to_owned(),
+                platinum: false,
+            },
+            ResolvedStyle::Ps5 => Entry {
+                id: 0,
+                points: 15,
+                name: "1 down, lots more to go!".to_owned(),
+                about: "Sample PS5 trophy notification preview.".to_owned(),
+                platinum: false,
+            },
+        };
+        let toast = Toast {
+            entry,
+            style,
+            preview: true,
+        };
+        // Replace an already-running preview immediately so clicking Test Xbox / Test PS5
+        // gives instant visual + audio feedback.
+        let showing_real = self.shown_now().is_some_and(|(t, _)| !t.preview);
+        if showing_real {
+            self.toasts.push_front(toast);
+        } else {
+            self.shown = Some((toast, Instant::now()));
+        }
     }
 }
 
-/// The card drawn now: the one shown while it lasts, else the next waiting
-/// one, whose time starts now. Only called when it is drawn; [`toast_active`]
-/// is the question "is a card on the picture", which takes nothing.
-pub(crate) fn toast() -> Option<Toast> {
+/// The card drawn now with its animation elapsed/total duration: the one shown
+/// while it lasts, else the next waiting one, whose time starts now. Only
+/// called when it is drawn; [`toast_active`] is the question "is a card on the
+/// picture", which takes nothing.
+pub(crate) fn toast_frame() -> Option<ActiveToast> {
     if !enabled() {
         return None;
     }
-    lock().take()
+    lock().take_frame()
+}
+
+/// Triggers an in-menu animated notification preview + sound without saving to
+/// `achievements.txt`. Pass `None` to use the currently selected style.
+pub(crate) fn trigger_preview(style: Option<ToastStyle>) {
+    if !enabled() {
+        return;
+    }
+    let prompts = std::env::var("VICTORY_PROMPTS").ok();
+    let resolved = resolve_style(style.unwrap_or_else(toast_style), prompts.as_deref());
+    lock().queue_preview(resolved);
+    chime(resolved);
+}
+
+/// Whether the currently active or queued toast is a menu preview (allowed to
+/// draw over the F1 drawer so the player can see it right away).
+pub(crate) fn toast_is_preview() -> bool {
+    if !enabled() {
+        return false;
+    }
+    lock().active().is_some_and(|toast| toast.preview)
 }
 
 /// The ID of the card drawn now, without taking it or starting its time: the
@@ -638,9 +843,9 @@ pub(crate) fn format_date(unix: u64) -> String {
     format!("{d:02}/{m:02}/{y}")
 }
 
-/// A chime made here (no sound of the title's): two bright notes, or for all
-/// of them a rising chord that rings longer. 16-bit mono WAV at 44.1 kHz,
-/// played by Windows beside the game's sound.
+/// A synthesized fallback chime (kept for test coverage; runtime playback uses
+/// the embedded Xbox and PS5 WAV clips [`XBOX_WAV`] and [`PS5_WAV`]).
+#[cfg(test)]
 pub(crate) fn chime_wav(platinum: bool) -> Vec<u8> {
     const RATE: u32 = 44_100;
     // (start s, frequency Hz, length s, loudness)
@@ -690,17 +895,14 @@ pub(crate) fn chime_wav(platinum: bool) -> Vec<u8> {
     wav
 }
 
-/// Plays the chime (`VICTORY_ACHIEVEMENT_SOUND=0`: none).
-fn chime(platinum: bool) {
+/// Plays the notification sound for `style` (`VICTORY_ACHIEVEMENT_SOUND=0`: silent).
+fn chime(style: ResolvedStyle) {
     if std::env::var_os("VICTORY_ACHIEVEMENT_SOUND").is_some_and(|v| v == "0") {
         return;
     }
-    static NOTE: OnceLock<Vec<u8>> = OnceLock::new();
-    static ALL: OnceLock<Vec<u8>> = OnceLock::new();
-    let wav = if platinum {
-        ALL.get_or_init(|| chime_wav(true))
-    } else {
-        NOTE.get_or_init(|| chime_wav(false))
+    let wav: &'static [u8] = match style {
+        ResolvedStyle::Xbox => XBOX_WAV,
+        ResolvedStyle::Ps5 => PS5_WAV,
     };
     #[link(name = "winmm")]
     unsafe extern "system" {
@@ -709,8 +911,8 @@ fn chime(platinum: bool) {
     const SND_ASYNC: u32 = 0x1;
     const SND_NODEFAULT: u32 = 0x2;
     const SND_MEMORY: u32 = 0x4;
-    // SAFETY: a whole WAV in memory that lives as long as the process (the
-    // static above), played asynchronously.
+    // SAFETY: `wav` is an embedded `'static` PCM WAV slice that lives for the
+    // entire process, played asynchronously.
     unsafe {
         PlaySoundW(
             wav.as_ptr(),
@@ -846,6 +1048,8 @@ mod tests {
                 name: "Waiting".to_owned(),
                 ..Entry::default()
             },
+            style: ResolvedStyle::Xbox,
+            preview: false,
         });
         // The panel asks "on the picture?" every frame, also while the menu
         // or the picker is open and nothing is drawn: the card waits and its
@@ -855,7 +1059,7 @@ mod tests {
         }
         assert!(s.shown.is_none(), "a peek starts no time");
         assert_eq!(s.toasts.len(), 1, "and takes nothing");
-        assert_eq!(s.take().map(|t| t.entry.id), Some(5));
+        assert_eq!(s.take_frame().map(|t| t.toast.entry.id), Some(5));
         assert!(s.shown.is_some(), "drawn at last, its time starts");
     }
 
@@ -867,6 +1071,8 @@ mod tests {
                 name: "First".to_owned(),
                 ..Entry::default()
             },
+            style: ResolvedStyle::Xbox,
+            preview: false,
         };
         let second = Toast {
             entry: Entry {
@@ -874,6 +1080,8 @@ mod tests {
                 name: "Second".to_owned(),
                 ..Entry::default()
             },
+            style: ResolvedStyle::Ps5,
+            preview: false,
         };
         let mut s = State {
             list: Vec::new(),
@@ -881,11 +1089,11 @@ mod tests {
             toasts: VecDeque::from([second]),
             shown: Some((first, Instant::now() - Duration::from_secs(9))),
         };
-        // The drawn one is the second as soon as the first runs out (8 s for
-        // a normal one): the panel records that ID, so it draws again at once
-        // instead of waiting for the numbers to change.
+        // The drawn one is the second as soon as the first runs out:
+        // the panel records that ID, so it draws again at once instead of
+        // waiting for the numbers to change.
         assert_eq!(s.active().map(|t| t.entry.id), Some(2));
-        assert_eq!(s.take().map(|t| t.entry.id), Some(2));
+        assert_eq!(s.take_frame().map(|t| t.toast.entry.id), Some(2));
         assert_eq!(s.active().map(|t| t.entry.id), Some(2));
         assert_eq!(s.toasts.len(), 0);
     }
@@ -1134,5 +1342,54 @@ mod tests {
             chime_wav(true).len() > chime_wav(false).len(),
             "the one for all rings longer"
         );
+    }
+
+    #[test]
+    fn embedded_console_sounds_are_valid_pcm_wavs() {
+        for (name, wav) in [("xbox", XBOX_WAV), ("ps5", PS5_WAV)] {
+            assert!(wav.len() > 44, "{name}: too short");
+            assert_eq!(&wav[0..4], b"RIFF", "{name}: missing RIFF");
+            assert_eq!(&wav[8..16], b"WAVEfmt ", "{name}: missing WAVEfmt");
+            let riff_len = u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize;
+            assert_eq!(riff_len, wav.len() - 8, "{name}: RIFF length mismatch");
+            let audio_fmt = u16::from_le_bytes(wav[20..22].try_into().unwrap());
+            assert_eq!(audio_fmt, 1, "{name}: expected PCM format");
+            let sample_rate = u32::from_le_bytes(wav[24..28].try_into().unwrap());
+            assert_eq!(sample_rate, 44_100, "{name}: expected 44.1 kHz");
+        }
+    }
+
+    #[test]
+    fn toast_style_parses_and_resolves_against_prompts() {
+        assert_eq!(ToastStyle::parse("auto"), Some(ToastStyle::Auto));
+        assert_eq!(ToastStyle::parse("XBOX"), Some(ToastStyle::Xbox));
+        assert_eq!(ToastStyle::parse("ps5"), Some(ToastStyle::Ps5));
+        assert_eq!(ToastStyle::parse("playstation"), Some(ToastStyle::Ps5));
+        assert_eq!(ToastStyle::parse("unknown"), None);
+
+        assert_eq!(resolve_style(ToastStyle::Auto, None), ResolvedStyle::Xbox);
+        assert_eq!(resolve_style(ToastStyle::Auto, Some("xbox")), ResolvedStyle::Xbox);
+        assert_eq!(resolve_style(ToastStyle::Auto, Some("playstation")), ResolvedStyle::Ps5);
+        assert_eq!(resolve_style(ToastStyle::Xbox, Some("playstation")), ResolvedStyle::Xbox);
+        assert_eq!(resolve_style(ToastStyle::Ps5, Some("xbox")), ResolvedStyle::Ps5);
+    }
+
+    #[test]
+    fn preview_toast_does_not_touch_earned() {
+        let mut s = State {
+            list: Vec::new(),
+            earned: BTreeMap::new(),
+            toasts: VecDeque::new(),
+            shown: None,
+        };
+        s.queue_preview(ResolvedStyle::Xbox);
+        assert!(s.earned.is_empty());
+        assert!(s.active().is_some_and(|t| t.preview && t.style == ResolvedStyle::Xbox));
+        s.queue_preview(ResolvedStyle::Ps5);
+        assert!(s.earned.is_empty());
+        let active = s.take_frame().expect("preview toast should be active");
+        assert!(active.toast.preview);
+        assert_eq!(active.toast.style, ResolvedStyle::Ps5);
+        assert!(active.duration >= 5.0);
     }
 }
