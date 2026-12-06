@@ -3284,34 +3284,6 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
         };
     }
 
-    let preview_active = glass_row(
-        ui,
-        state,
-        "achievements.popup_preview",
-        "Test notification",
-        Some(("Preview the animation and chime live without unlocking anything", DIM)),
-        None,
-        false,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if chip_button(ui, "Test Xbox", false, true).clicked() {
-                    crate::achieve::trigger_preview(Some(crate::achieve::ToastStyle::Xbox));
-                }
-                if chip_button(ui, "Test PS5", false, true).clicked() {
-                    crate::achieve::trigger_preview(Some(crate::achieve::ToastStyle::Ps5));
-                }
-            });
-        },
-    );
-    if preview_active {
-        *inspector = InspectorInfo {
-            title: "Test Achievement Popup".to_owned(),
-            body: "Plays a sample Xbox (bottom-center) or PS5 (top-right) animated popup with its unlock sound immediately. Does not modify achievements.txt.".to_owned(),
-            reset_entry: None,
-        };
-    }
-
     if list.is_empty() {
         ui.add_space(4.0);
         note(
