@@ -14,6 +14,7 @@
 - [Quick start](#quick-start)
 - [The launcher](#the-launcher)
 - [Script options](#script-options)
+- [Native `mods\` loader](#native-mods-loader)
 - [PlayStation controllers](#playstation-controllers)
 - [The in-game overlay](#the-in-game-overlay)
 - [Upscaling and frame generation (AMD FSR & NVIDIA DLSS)](#upscaling-and-frame-generation-amd-fsr--nvidia-dlss)
@@ -260,6 +261,54 @@ Useful `-More` overrides:
 | `VICTORY_OWNED = '9PN4LLBR8RCH'` | Add-ons you own on your console account (comma-separated store ids) get a valid licence: only the ids listed are granted, and every id the game asks about is logged once (`9PN4LLBR8RCH` is the Ultimate Edition Upgrade) |
 | `VICTORY_HDR10 = '1'` | Opt-in **HDR10 output** on a Windows HDR display: a 10-bit `R10G10B10A2` swap chain with the PQ / BT.2020 color space, and the title told the display's HDR luminance so it renders HDR. Only when Windows HDR is on; on an SDR display (or with it unset, the default) presentation is SDR and unchanged. `'auto'` is accepted and means the same display check. `VICTORY_HDR_PAPER_WHITE` (80–500 nits, default 150) is where the SDR interface's white sits on the HDR output; `VICTORY_HDR_MAX_NITS` overrides the display's peak |
 | `VICTORY_EXPOSURE = '0.5'` | Live brightness offset of the finished picture in EV (-2.0 to +2.0; `'0'`/`'off'` = no change). Also the Post-Processing **Exposure (EV)** slider in the F1 menu, remembered across runs. Works on SDR and HDR10 output |
+
+---
+
+## Native `mods\` loader
+
+The loader is **off unless a session opts in with `VICTORY_MODS=1`**. Then ReVIctory
+loads `.dll` and `.asi` mods at start from `mods\` beside the title's executable, then
+from `%LOCALAPPDATA%\revictory\mods`; a file of the same name in both is loaded once,
+from the game folder:
+
+```powershell
+$env:VICTORY_MODS = '1'
+```
+
+Those files are arbitrary code: whatever is in them runs in the game's process, with the
+game's privileges, which is why nothing loads without that switch. Each mod is opened
+with `LoadLibraryExW` and
+`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so its own
+dependencies resolve beside it (and in the default system folders), and nowhere else.
+Each loaded mod is named in the log and on the console; a mod that fails to load is
+named with its Windows error, and the game starts without it.
+
+`VICTORY_NO_MODS=1` turns every loader path off, and it wins over all of them: the
+`mods\` scan, `VICTORY_LOAD_DLLS`, and the `victory_on_title_mapped` call below. Set
+both when a session must run without mods even though the folders and the environment
+would otherwise load some:
+
+```powershell
+$env:VICTORY_MODS = '1'
+$env:VICTORY_LOAD_DLLS = 'C:\mods\shvi_core.dll'
+$env:VICTORY_NO_MODS = '1'   # this session loads neither
+```
+
+The launcher's **Launch Overrides** field (`VICTORY_MODS=1`, `VICTORY_NO_MODS=1`) and
+`play.ps1`'s `-More @{ VICTORY_MODS = '1' }` pass the switches through too.
+
+Once the title is mapped and before its code runs, every loaded mod - and every DLL
+named by full path in `VICTORY_LOAD_DLLS` (`;`-separated; upstream's `LARP_LOAD_DLLS` is
+read too) - that exports `victory_on_title_mapped` is called with
+`{ struct_size = 32, version = 1, image_base, image_size, exe_path }` (VIctory host ABI,
+version 1). That is how [ScriptHook VI](https://github.com/modpapi/scripthook-vi)'s
+`shvi_core.dll` finds the game; a mod that does not export it is simply left alone.
+`VICTORY_LOAD_DLLS` names its paths itself, so it loads a DLL even without
+`VICTORY_MODS=1`; `VICTORY_NO_MODS=1` still wins.
+
+```powershell
+$env:VICTORY_LOAD_DLLS = 'C:\mods\shvi_core.dll'
+```
 
 ---
 

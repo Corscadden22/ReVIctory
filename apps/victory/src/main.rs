@@ -10,6 +10,8 @@ mod inspect;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
+mod mods;
+#[cfg(windows)]
 mod phone_yt;
 #[cfg(windows)]
 mod prompts;
