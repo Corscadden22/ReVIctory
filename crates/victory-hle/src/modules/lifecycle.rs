@@ -112,7 +112,8 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (ex_style, style) = borderless_style(parent, ex_style, style, width, height);
-    let title = if is_picture_window(parent, width, height) { w!("Revictory") } else { name };
+    let picture = is_picture_window(parent, width, height);
+    let title = if picture { w!("Revictory") } else { name };
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
@@ -121,6 +122,9 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
+    if picture {
+        super::theme::apply(hwnd);
+    }
     if parent.is_null() {
         apply_app_icon(hwnd);
     }
@@ -143,7 +147,8 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (ex_style, style) = borderless_style(parent, ex_style, style, width, height);
-    let title = if is_picture_window(parent, width, height) {
+    let picture = is_picture_window(parent, width, height);
+    let title = if picture {
         c"Revictory".as_ptr().cast()
     } else {
         name
@@ -156,6 +161,9 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
+    if picture {
+        super::theme::apply(hwnd);
+    }
     if parent.is_null() {
         apply_app_icon(hwnd);
     }
