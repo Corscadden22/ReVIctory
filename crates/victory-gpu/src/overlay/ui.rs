@@ -1016,7 +1016,7 @@ fn hud_identity(ui: &mut egui::Ui, stats: &Stats) {
 
 /// Shadowed variant of [`hud_identity`] for the frameless HUD layout, aligned
 /// with the 10 px left offset of the meter rows so it stays legible over bright skies.
-fn hud_identity_shadowed(ui: &mut egui::Ui, stats: &Stats, shadow_a: u8) {
+fn hud_identity_shadowed(ui: &mut egui::Ui, stats: &Stats, shadow_a: f32) {
     for line in crate::host::panel::identity_lines(
         crate::host::panel::VERSION,
         crate::host::panel::BUILD,
