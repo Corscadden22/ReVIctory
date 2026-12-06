@@ -206,7 +206,7 @@ pub(crate) struct HostHeap {
     /// Where the search for free dynamic slots starts, per lane (the
     /// threads that translate lists each have their own, [`lane`]; every
     /// other thread the first), and which are taken (by lists not yet reset).
-    next: Mutex<([u32; LANES], Vec<bool>)>,
+    next: Mutex<([u32; LANES], SlotBits)>,
     /// Per chunk of [`CHUNK`] dynamic slots a translating thread took whole
     /// ([`HostHeap::dynamic_chunked`]): the slots it handed out and not got
     /// back, plus one while the thread still takes from it; 0: the chunk is
@@ -3136,7 +3136,7 @@ pub(crate) fn slot_story(slot: u32) -> String {
         let mut text = if index < host.count {
             format!("title slot {index}, made from {}", host.describe_slot(index).unwrap_or_default())
         } else {
-            let taken = host.next.lock().unwrap_or_else(|e| e.into_inner()).1.get((index - host.count) as usize).copied();
+            let taken = host.next.lock().unwrap_or_else(|e| e.into_inner()).1.get((index - host.count) as usize);
             format!("dynamic slot {} (taken {taken:?})", index - host.count)
         };
         if twin {
@@ -3501,7 +3501,7 @@ impl HostHeap {
             waiting: Mutex::default(),
             away: Mutex::default(),
             kept: (0..count + extra).map(|_| std::sync::atomic::AtomicPtr::new(std::ptr::null_mut())).collect(),
-            next: Mutex::new(([u32::MAX; LANES], vec![false; extra as usize])),
+            next: Mutex::new(([u32::MAX; LANES], SlotBits::new(extra as usize))),
             chunk_out: (0..extra.div_ceil(CHUNK)).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
             lane_chunks: (0..LANES).map(|_| LaneChunk(Mutex::new((u32::MAX, 0)))).collect(),
             free: std::sync::atomic::AtomicU32::new(extra),
@@ -3638,9 +3638,6 @@ fn lane() -> usize {
     crate::list::thin::lane().min(LANES - 1)
 }
 
-/// Dynamic slots a translating thread takes at a time ([`HostHeap::dynamic_chunked`]).
-const CHUNK: u32 = 1024;
-
 /// A lane's chunk and its next free slot, on a line of its own.
 #[repr(align(64))]
 struct LaneChunk(Mutex<(u32, u32)>);
@@ -3678,8 +3675,7 @@ impl HostHeap {
         Some(self.count + c * CHUNK)
     }
 
-    /// A chunk whose slots are all free, taken whole for `lane`, if one of
-    /// the first few looked at is.
+    /// A chunk whose slots are all free, taken whole for `lane`.
     fn take_chunk(&self, lane: usize) -> Option<u32> {
         use std::sync::atomic::Ordering::Relaxed;
         let whole = self.dynamic / CHUNK;
@@ -3691,19 +3687,11 @@ impl HostHeap {
         if cursors[lane] == u32::MAX {
             cursors[lane] = (u64::from(self.dynamic) * lane as u64 / LANES as u64) as u32;
         }
-        let start = cursors[lane] / CHUNK;
-        for step in 0..whole.min(64) {
-            let c = (start + step) % whole;
-            let range = (c * CHUNK) as usize..((c + 1) * CHUNK) as usize;
-            if taken[range.clone()].iter().any(|t| *t) {
-                continue;
-            }
-            taken[range].fill(true);
-            self.free.fetch_sub(CHUNK, Relaxed);
-            cursors[lane] = ((c + 1) % whole) * CHUNK;
-            return Some(c);
-        }
-        None
+        let start = (cursors[lane] / CHUNK) as usize;
+        let c = taken.take_free_chunk(start)? as u32;
+        self.free.fetch_sub(CHUNK, Relaxed);
+        cursors[lane] = ((c + 1) % whole) * CHUNK;
+        Some(c)
     }
 
     /// `n` slots of chunk `c` (or its lane's own count) given back: the
@@ -3717,10 +3705,8 @@ impl HostHeap {
             return;
         }
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let range = (c * CHUNK) as usize..((c + 1) * CHUNK) as usize;
-        if let Some(slots) = guard.1.get_mut(range) {
-            let given = slots.iter().filter(|t| **t).count() as u32;
-            slots.fill(false);
+        if (c as usize) < (self.dynamic / CHUNK) as usize {
+            let given = guard.1.clear_chunk(c as usize);
             self.free.fetch_add(given, Relaxed);
             self.too_long.store(u32::MAX, Relaxed);
         }
@@ -3779,7 +3765,7 @@ impl HostHeap {
         // n - 1 so contiguous runs crossing the cursor are not missed).
         let cursor = *next as usize;
         let end = self.dynamic as usize;
-        let found = if enough { find_free_run(&taken[..end], cursor, n) } else { None };
+        let found = if enough { taken.find_free_run(cursor, n) } else { None };
         let Some(first) = found else {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
@@ -3796,7 +3782,7 @@ impl HostHeap {
         };
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
-        taken[first..first + n].fill(true);
+        taken.set_range(first, first + n);
         self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
         *next = ((first + n) % end) as u32;
         Some(self.count + first as u32)
@@ -5657,13 +5643,63 @@ impl HostHeap {
             self.chunk_let_go(at / CHUNK, n);
             return;
         }
+        let end = at.saturating_add(n).min(self.dynamic) as usize;
+        if (at as usize) >= end {
+            return;
+        }
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let end = (at + n).min(self.dynamic) as usize;
-        if let Some(slots) = guard.1.get_mut(at as usize..end) {
-            let given = slots.iter().filter(|taken| **taken).count() as u32;
+        let given = guard.1.clear_range(at as usize, end);
+        if given > 0 {
             self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
             self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            slots.fill(false);
+        }
+    }
+
+    /// Gives back many `(first, n)` dynamic ranges on this heap under at most
+    /// a single `self.next` lock acquisition.
+    pub(crate) fn release_batch(&self, ranges: &[(u32, u32)]) {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
+        if let &[(first, n)] = ranges {
+            self.release(first, n);
+            return;
+        }
+        let mut freed_chunks: Vec<u32> = Vec::new();
+        let mut unchunked: Vec<(usize, usize)> = Vec::new();
+        for &(first, n) in ranges {
+            let Some(at) = first.checked_sub(self.count) else {
+                continue;
+            };
+            let c = at / CHUNK;
+            if let Some(out) = self.chunk_out.get(c as usize)
+                && out.load(Acquire) > 0
+            {
+                if out.fetch_sub(n, AcqRel) == n {
+                    freed_chunks.push(c);
+                }
+                continue;
+            }
+            let end = at.saturating_add(n).min(self.dynamic) as usize;
+            if (at as usize) < end {
+                unchunked.push((at as usize, end));
+            }
+        }
+        if freed_chunks.is_empty() && unchunked.is_empty() {
+            return;
+        }
+        let whole_chunks = (self.dynamic / CHUNK) as usize;
+        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut total_given = 0u32;
+        for c in freed_chunks {
+            if (c as usize) < whole_chunks {
+                total_given += guard.1.clear_chunk(c as usize);
+            }
+        }
+        for (start, end) in unchunked {
+            total_given += guard.1.clear_range(start, end);
+        }
+        if total_given > 0 {
+            self.free.fetch_add(total_given, Relaxed);
+            self.too_long.store(u32::MAX, Relaxed);
         }
     }
 
@@ -5711,7 +5747,7 @@ impl HostHeap {
             // them while we null their descriptors and swap out `self.kept`.
             let runs = {
                 let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-                let (runs, claimed) = claim_free_runs_in(&mut guard.1, win_start, win_end, |rel| {
+                let (runs, claimed) = guard.1.claim_free_runs_in(win_start, win_end, |rel| {
                     !self.kept[base + rel].load(Ordering::Acquire).is_null()
                 });
                 if claimed != 0 {
@@ -5783,10 +5819,7 @@ impl HostHeap {
                 let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
                 let mut given = 0u32;
                 for (rel_start, run_len) in runs {
-                    if let Some(slots) = guard.1.get_mut(rel_start..rel_start + run_len) {
-                        given = given.saturating_add(slots.iter().filter(|t| **t).count() as u32);
-                        slots.fill(false);
-                    }
+                    given = given.saturating_add(guard.1.clear_range(rel_start, rel_start + run_len));
                 }
                 if given != 0 {
                     self.free.fetch_add(given, Ordering::Relaxed);
@@ -9766,38 +9799,6 @@ fn null_made(which: usize) -> Option<D3D12_CPU_DESCRIPTOR_HANDLE> {
 /// Total idle dynamic-slot COM resource references unpinned by
 /// [`HostHeap::unpin_free_dynamic_slots`].
 static DYN_KEPT_CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Temporarily marks free slots in `taken[start..end]` that satisfy `pred(index)`
-/// as taken, returning coalesced contiguous `(first, len)` runs and the total
-/// count claimed. Callers must later clear every returned run back to `false`.
-fn claim_free_runs_in(
-    taken: &mut [bool],
-    start: usize,
-    end: usize,
-    mut pred: impl FnMut(usize) -> bool,
-) -> (Vec<(usize, usize)>, u32) {
-    let end = end.min(taken.len());
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut claimed = 0u32;
-    for (idx, slot) in taken[start..end].iter_mut().enumerate() {
-        if *slot {
-            continue;
-        }
-        let abs = start + idx;
-        if pred(abs) {
-            *slot = true;
-            claimed += 1;
-            if let Some(last) = runs.last_mut()
-                && last.0 + last.1 == abs
-            {
-                last.1 += 1;
-            } else {
-                runs.push((abs, 1));
-            }
-        }
-    }
-    (runs, claimed)
-}
 
 const NULL_SRV_RUN_LEN: u32 = 256;
 

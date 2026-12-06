@@ -2072,23 +2072,25 @@ fn raw_layouts_are_found_or_left_alone() {
 
 #[test]
 fn claim_free_runs_skips_taken_and_coalesces() {
-    let mut taken = vec![false; 140];
-    taken[0..60].fill(true);
-    taken[70..80].fill(true);
-    let (runs, claimed) = claim_free_runs_in(&mut taken, 0, 140, |i| (58..72).contains(&i) || i == 100);
+    let mut taken = SlotBits::new(1024);
+    taken.set_range(0, 60);
+    taken.set_range(70, 80);
+    let (runs, claimed) = taken.claim_free_runs_in(0, 140, |i| (58..72).contains(&i) || i == 100);
     assert_eq!(claimed, 11);
     assert_eq!(runs, vec![(60, 10), (100, 1)]);
     for i in 60..70 {
-        assert!(taken[i]);
+        assert_eq!(taken.get(i), Some(true));
     }
-    assert!(taken[100]);
+    assert_eq!(taken.get(100), Some(true));
+    // Chunk 0 has claimed slots so take_free_chunk must not hand it out.
+    assert_eq!(taken.take_free_chunk(0), None);
     for (first, len) in runs {
-        taken[first..first + len].fill(false);
+        taken.clear_range(first, first + len);
     }
-    assert!(taken[59]);
-    assert!(!taken[60]);
-    assert!(taken[70]);
-    assert!(!taken[100]);
+    assert_eq!(taken.get(59), Some(true));
+    assert_eq!(taken.get(60), Some(false));
+    assert_eq!(taken.get(70), Some(true));
+    assert_eq!(taken.get(100), Some(false));
 }
 
 #[test]
