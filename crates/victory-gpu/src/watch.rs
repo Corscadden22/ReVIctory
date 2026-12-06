@@ -6541,12 +6541,15 @@ fn remapping(ranges: &[(usize, usize)]) -> Remapping {
             tracing::info!(met, "accesses of title threads that waited for a change of mapping");
         }
     }
+    // Acquire the per-range change span first so a blocked remapper never
+    // publishes ACTIVE_REMAPS while waiting for an active reader on the same
+    // range (which would deadlock if that reader hits change_done).
+    let span = begin_change(ranges);
     // The count comes first and the number after it, and at the end the number
     // first and the count after it: [`change_done`] relies on that.
     ACTIVE_REMAPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let change = CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst).wrapping_add(1);
     CHANGING.set(Some((change, false)));
-    let span = begin_change(ranges);
     Remapping { span, change, _thread: std::marker::PhantomData }
 }
 

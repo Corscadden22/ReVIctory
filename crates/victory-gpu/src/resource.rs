@@ -2443,17 +2443,23 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
 pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     const WITHOUT_BUDGET: u64 = 4 << 30;
-    static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    let limit = *LIMIT.get_or_init(|| {
-        if let Ok(mb) = std::env::var("VICTORY_TEXTURE_BUDGET_MB") {
-            return mb.trim().parse::<u64>().ok().map(|mb| mb << 20);
-        }
+    static ENV_LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let limit = (*ENV_LIMIT.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_BUDGET_MB")
+            .ok()
+            .and_then(|mb| mb.trim().parse::<u64>().ok())
+            .map(|mb| mb << 20)
+    }))
+    .or_else(|| {
         let limit = crate::vram::small_card::texture_bytes(memory)?;
-        tracing::info!(
-            texture_budget_mb = limit >> 20,
-            "a small card (VICTORY_SMALL_CARD): host copies of the title's textures are held to a third of the budget \
-             (VICTORY_TEXTURE_BUDGET_MB sets another number, VICTORY_SMALL_CARD=0 turns this off)"
-        );
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            tracing::info!(
+                texture_budget_mb = limit >> 20,
+                "a small card (VICTORY_SMALL_CARD): host copies of the title's textures are held to a third of the budget \
+                 (VICTORY_TEXTURE_BUDGET_MB sets another number, VICTORY_SMALL_CARD=0 turns this off)"
+            );
+        });
         Some(limit)
     });
     // (With the tiles of the copies made level by level, whose own bytes
