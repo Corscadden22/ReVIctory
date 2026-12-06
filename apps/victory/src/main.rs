@@ -23,6 +23,7 @@ mod shader;
 mod translate;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod uma_hooks;
+mod verify;
 #[cfg(windows)]
 mod warm;
 mod ziplogs;
@@ -448,6 +449,19 @@ enum Command {
         #[arg(long, requires = "slot")]
         replace: bool,
     },
+    /// Audit the game dump without changing anything: the top-level archives,
+    /// a complete `pack\` folder, links that resolve, truncated (0-byte)
+    /// archives, every `.rpf`'s RPF9 header (the startup archive named), and
+    /// the dump's own `dump-manifest.log` (for information only). Prints one
+    /// line per check and fails when the game will not boot.
+    Verify {
+        /// The dump's folder (default: the configured game directory).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Print each check's detail, and the path it concerns, too.
+        #[arg(short, long)]
+        verbose: bool,
+    },
 }
 
 /// `--slot`: a manual slot number as the game's Load menu shows it, 1 to 15 (`SARC0000` is 1).
@@ -625,6 +639,7 @@ fn main() -> Result<()> {
         Command::ImportPs5Save { file, slot, replace } => import_ps5_save(&file, slot, replace),
         Command::Config => show_config(),
         Command::ZipLogs { out } => ziplogs::run(out),
+        Command::Verify { dir, verbose } => verify::run(dir, verbose),
     }
 }
 
