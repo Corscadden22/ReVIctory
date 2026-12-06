@@ -24,6 +24,32 @@ use crate::overlay::{self as overlay, input};
 /// How often the numbers are taken.
 const EVERY: Duration = Duration::from_millis(250);
 
+/// The version and build the F3 HUD names (`build.rs`): the product's version
+/// (`apps/victory`) and the commits since its last tag with the commit
+/// (`68-g985d218a`, empty at the tag).
+pub(crate) const VERSION: &str = env!("VICTORY_VERSION");
+pub(crate) const BUILD: &str = env!("VICTORY_BUILD");
+
+/// The F3 HUD's identity labels: the build and the console the title runs as,
+/// then the card and the CPU. A part that is unknown is left out, and a line
+/// with nothing left is empty. Short enough for the HUD's width (the build
+/// line is `v0.6.0 (68-g985d218a) · Series X`). Pure: the strings, not the
+/// HUD.
+pub(crate) fn identity_lines(version: &str, build: &str, console: &str, card: &str, cpu: &str) -> [String; 3] {
+    let mut title = if version.trim().is_empty() { "ReVIctory".to_owned() } else { format!("v{}", version.trim()) };
+    if !build.trim().is_empty() {
+        title.push_str(&format!(" ({})", build.trim()));
+    }
+    if !console.trim().is_empty() {
+        title.push_str(&format!(" · {}", console.trim()));
+    }
+    let hardware = |label: &str, name: &str| {
+        let name = name.trim();
+        if name.is_empty() { String::new() } else { format!("{label}  {name}") }
+    };
+    [title, hardware("GPU", card), hardware("CPU", cpu)]
+}
+
 /// Asks the title to shut down as its own window's close menu does: a
 /// `WM_SYSCOMMAND` with `SC_CLOSE` on our window, which `lifecycle` turns
 /// into the title's own shutdown — its saves and the pipeline cache — and
@@ -965,5 +991,31 @@ mod tests {
         assert_eq!(busy_pct((10, 156_250), (10, 0)), 0.0);
         assert_eq!(busy_pct((500, 1_000), (400, 900)), 0.0);
         assert_eq!(busy_pct((500, 1_000), (400, 1_100)), 100.0);
+    }
+
+    /// The F3 HUD's identity: version, build, console, card and CPU, in the
+    /// order the panel shows them.
+    #[test]
+    fn the_f3_identity_names_the_build_the_console_and_the_hardware() {
+        assert!(!VERSION.is_empty(), "the product's version");
+        assert_eq!(
+            identity_lines("0.6.0", "68-g985d218a", "Series X", "AMD Radeon RX 9070 XT", "AMD Ryzen 7 9800X3D"),
+            [
+                "v0.6.0 (68-g985d218a) · Series X".to_owned(),
+                "GPU  AMD Radeon RX 9070 XT".to_owned(),
+                "CPU  AMD Ryzen 7 9800X3D".to_owned(),
+            ]
+        );
+    }
+
+    /// A part the build does not know is left out, not shown as an empty
+    /// label or a doubled separator.
+    #[test]
+    fn unknown_identity_parts_are_left_out() {
+        assert_eq!(identity_lines("", "", "", "", ""), ["ReVIctory".to_owned(), String::new(), String::new()]);
+        assert_eq!(
+            identity_lines("0.6.0", "", "Series S", "RX 9070 XT", ""),
+            ["v0.6.0 · Series S".to_owned(), "GPU  RX 9070 XT".to_owned(), String::new()]
+        );
     }
 }
