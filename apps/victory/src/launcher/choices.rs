@@ -818,6 +818,33 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_file_carries_the_rage9_switches() {
+        // Typed in the launcher and kept in its own file (`extra=`), the
+        // switches are handed to the run as environment variables.
+        let extra = "VICTORY_SMALL_CULL=1.35; VICTORY_LOW_SHADOWS=1024; \
+                     VICTORY_SHADOW_CASCADES=2; VICTORY_SHADOW_DIST=low; \
+                     VICTORY_LOW_VOLUMETRIC=1; VICTORY_TREE_TESS=0; \
+                     VICTORY_WORLD_DIST_SCALE=0.75";
+        let c = Choices { extra: extra.into(), ..Choices::default() };
+        let read = Choices::read(&c.own(), "");
+        assert_eq!(read.extra, extra, "the settings file kept them");
+        let settings = read.settings(false);
+        for (key, value) in [
+            ("VICTORY_SMALL_CULL", "1.35"),
+            ("VICTORY_LOW_SHADOWS", "1024"),
+            ("VICTORY_SHADOW_CASCADES", "2"),
+            ("VICTORY_SHADOW_DIST", "low"),
+            ("VICTORY_LOW_VOLUMETRIC", "1"),
+            ("VICTORY_TREE_TESS", "0"),
+            ("VICTORY_WORLD_DIST_SCALE", "0.75"),
+        ] {
+            assert_eq!(settings.get(key).map(String::as_str), Some(value), "{key}");
+            // And the overrides editor offers each one by the same name.
+            assert!(crate::launcher::overrides::lookup(key).is_some(), "{key} is not offered");
+        }
+    }
+
+    #[test]
     fn what_a_run_gets() {
         let c = Choices { fsr: 1, framegen: true, gpu_opt: false, inplace: 0, ..Choices::default() };
         let s = c.settings(false);
