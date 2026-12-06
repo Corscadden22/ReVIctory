@@ -2416,19 +2416,11 @@ mod tests {
 
     #[test]
     fn empty_wave_skip_with_stalling_loop_is_kept() {
-        // s_cbranch_execz +2 (skips over the 2-inst loop to s_endpgm)
-        // loop:
-        //   s_nop 0
-        //   s_cbranch_execz -2 (infinite loop when EXEC == 0)
-        // s_endpgm
+        // Inside a real `s_cbranch_execz` skip (followed by `s_mov_b64 exec, s[12:13]; s_endpgm`),
+        // a loop that branches back whenever `EXEC == 0` would stall an empty wave if the skip
+        // were removed. `without_skips` must preserve the skip.
         let s_cbranch_execz = |off: i16| 0xBF88_0000 | (off as u16) as u32;
-        let code = [
-            s_cbranch_execz(2),
-            0xBF80_0000, // s_nop 0
-            s_cbranch_execz(-2),
-            S_ENDPGM,
-        ];
-        let p = build_words(&code, false);
+        let p = skip(&[0xBF80_0000, s_cbranch_execz(-2)], &[]);
         assert!(
             without_skips(&p, false).is_none(),
             "empty-wave skip guarding a loop that stalls when EXEC==0 must be preserved"
