@@ -3114,11 +3114,11 @@ fn overlay_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspect
         |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.selectable_label(!speedo_metric, RichText::new("MPH").size(11.0).strong()).clicked() {
-                    super::set_speedo_metric(false);
-                }
-                if ui.selectable_label(speedo_metric, RichText::new("KM/H").size(11.0).strong()).clicked() {
+                if chip_button(ui, "KM/H", speedo_metric, true).clicked() {
                     super::set_speedo_metric(true);
+                }
+                if chip_button(ui, "MPH", !speedo_metric, true).clicked() {
+                    super::set_speedo_metric(false);
                 }
             });
         },
@@ -3267,11 +3267,9 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
         |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                for option in crate::achieve::ToastStyle::ALL {
-                    if ui
-                        .selectable_label(cur_style == option, RichText::new(option.label()).size(11.0).strong())
-                        .clicked()
-                    {
+                // Row control column uses right-to-left layout, so reverse to display Auto · Xbox · PS5 left-to-right.
+                for option in crate::achieve::ToastStyle::ALL.into_iter().rev() {
+                    if chip_button(ui, option.label(), cur_style == option, true).clicked() {
                         crate::achieve::set_toast_style(option);
                     }
                 }
