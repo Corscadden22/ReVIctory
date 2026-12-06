@@ -251,6 +251,7 @@ Useful `-More` overrides:
 | `VICTORY_KEYBOARD_DRIVING = '1'` | At the wheel of a car, boat or bike (not an aircraft): W / S gas / brake, Shift / Ctrl lean, and the mouse's left / right buttons the shoulders; on foot and in aircraft nothing changes |
 | `VICTORY_VEHICLE_AUTO_CENTER = '0'` | Hold the follow camera where the player left it while in a vehicle instead of auto-centering behind it (`'false'` / `'off'` too); `'auto'` holds it for 1.5 s after mouse motion and then lets the title center again (the GTA V PC feel); unset or `'1'` keeps the title's auto-center |
 | `VICTORY_IME_DETACH = '0'` | Keep the Windows IME attached to the game window; unset, the IME is detached so CJK input methods cannot steal input from the title |
+| `VICTORY_DARK_TITLE = '0'` | Leave the game window's title bar as Windows makes it; unset (or `'1'`), the window asks DWM for the dark title bar, and a Windows that rejects the attribute keeps its own title bar (said once in the log) |
 | `VICTORY_D3D12_ADAPTER = 'NVIDIA'` | Select a GPU by index or name substring on multi-GPU systems |
 | `VICTORY_EXIT_GAME = '0'` | Leave the pause menu's **Exit** item to the title (a console reloads the last save); unset, **Exit Game** quits to the desktop instead |
 | `VICTORY_OWNED = '9PN4LLBR8RCH'` | Add-ons you own on your console account (comma-separated store ids) get a valid licence: only the ids listed are granted, and every id the game asks about is logged once (`9PN4LLBR8RCH` is the Ultimate Edition Upgrade) |
