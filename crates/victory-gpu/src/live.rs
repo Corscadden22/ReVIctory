@@ -604,12 +604,14 @@ pub(crate) static FRAMEGEN: LiveBool = LiveBool::new("VICTORY_FSR_FRAMEGEN", cra
 
 /// FSR frame generation's interpolation on FFX's async compute queue
 /// (`allowAsyncWorkloads`) instead of in line with the drawing queue:
-/// `VICTORY_FSR_FRAMEGEN_ASYNC=1`; off by default. Measured with it off (4K,
-/// RX 6800): the card stood idle about 2.6 ms once a frame waiting for the
-/// interpolation, and that gap left when generation was switched off. Live:
+/// on by default, `VICTORY_FSR_FRAMEGEN_ASYNC=0` keeps it in line. Measured
+/// in line (4K, RX 6800): the card stood idle about 2.6 ms once a frame
+/// waiting for the interpolation, and that gap left when generation was
+/// switched off. On an RX 9070 XT with the FSR 4 generator, flipped every
+/// 5 s in one session: 0.5-1 ms a frame faster standing still, stable. Live:
 /// the configuration is given at every present. Not saved.
 pub(crate) static FRAMEGEN_ASYNC: LiveBool =
-    LiveBool::new("VICTORY_FSR_FRAMEGEN_ASYNC", || std::env::var_os("VICTORY_FSR_FRAMEGEN_ASYNC").is_some_and(|v| v == "1"));
+    LiveBool::new("VICTORY_FSR_FRAMEGEN_ASYNC", || std::env::var_os("VICTORY_FSR_FRAMEGEN_ASYNC").is_none_or(|v| v != "0"));
 
 fn framegen_changed() {
     crate::overlay::save("fsr_framegen", if FRAMEGEN.get() { "1" } else { "0" });
