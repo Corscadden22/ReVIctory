@@ -910,3 +910,54 @@ fn image_gather4_l_o_lowers_and_validates() {
         v.validate(&mut s.dxil).expect("image_gather4_l_o DXIL validates");
     }
 }
+
+#[test]
+fn first_thread_constant_lds_init_lowers_and_validates() {
+    use super::super::validator::Validator;
+    // Compute shader [numthreads(64, 1, 1)], 512 B LDS:
+    //   v_cmpx_eq_u32 0, v0        (VOPC op 0x92: 0x7D24_0080 -> src0=0 (128), vsrc1=v0)
+    //   v_mov_b32 v2, 0            (0x7E04_0280)
+    //   v_mov_b32 v3, 42           (0x7E06_02AA)
+    //   ds_write_b32 v2, v3        (0xD834_0000, 0x0000_0302)
+    //   s_endpgm
+    let words = [
+        0x7D24_0080, // v_cmpx_eq_u32 0, v0
+        0x7E04_0280, // v_mov_b32 v2, 0
+        0x7E06_02AA, // v_mov_b32 v3, 42
+        0xD834_0000,
+        0x0000_0302, // ds_write_b32 v2, v3
+        S_ENDPGM,
+    ];
+    let code: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let p = ir::build(&code, false, 8).unwrap();
+    let st = structure::structure(&p).unwrap();
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 8,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Cs(ComputeIo {
+            threads: [64, 1, 1],
+            rsrc2: 1 << 15,
+        }),
+        code,
+    };
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let mut s = lower(&Parts {
+        native: &native,
+        p: &p,
+        st: &st,
+        io: &io,
+        res: &res,
+        inputs: vec![],
+        outputs: vec![],
+        prims: vec![],
+        mesh_stride: 0,
+    })
+    .expect("first_thread_init compute shader lowers");
+    if let Some(mut v) = Validator::default_path().and_then(|p| Validator::load(Some(&p)).ok()) {
+        v.validate(&mut s.dxil).expect("first_thread_init DXIL validates");
+    }
+}
