@@ -261,6 +261,12 @@ pub struct Module {
     /// Metadata node `!{i32 1}` attached as `!dx.precise` when any instruction
     /// is marked precise ([`Module::mark_precise_output`]).
     precise_md: Option<Md>,
+    /// Thread-group dimensions `[x, y, z]` (`[numthreads]`) when known, used by
+    /// `opt` to bound `threadIdInGroup` and `flattenedThreadIdInGroup`.
+    pub threads: Option<[u32; 3]>,
+    /// Declared wave size (32 or 64) when known, used by `opt` to bound
+    /// `waveGetLaneIndex` and wave bit counts.
+    pub wave_size: Option<u32>,
     /// [`Module::nonfinite`], made once the joins are complete.
     nonfinite_cache: Option<Vec<bool>>,
 }
