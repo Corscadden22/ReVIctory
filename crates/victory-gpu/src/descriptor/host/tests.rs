@@ -915,10 +915,11 @@ fn a_slot_shows_on_what_can_stand_for_its_new_texture() {
 
 #[test]
 fn texture_queue_reserves_fresh_slots_under_again_backlog() {
-    let again: Vec<(u64, u32, u64)> = (0..100).map(|i| (0, i, i as u64)).collect();
-    let fresh: Vec<(u64, u32, u64)> = (100..120).map(|i| (0, i, i as u64)).collect();
-    let picked = TextureQueue::in_order([again, fresh], 16);
+    let again: Vec<(u64, u32, u64, Option<Checked>)> = (0..100).map(|i| (0, i, i as u64, None)).collect();
+    let fresh: Vec<(u64, u32, u64, Option<Checked>)> = (100..120).map(|i| (0, i, i as u64, None)).collect();
+    let (picked, known) = TextureQueue::in_order([again, fresh], 16);
     assert_eq!(picked.len(), 16);
+    assert_eq!(known.len(), 16);
     let fresh_count = picked.iter().filter(|&&(idx, _)| idx >= 100).count();
     assert_eq!(fresh_count, 8, "fresh textures must get at least half of max under an again backlog");
 }
