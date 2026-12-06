@@ -17,6 +17,8 @@ use egui::{Align, Align2, Color32, FontId, Key, Layout, Margin, Pos2, Rect, Rich
 
 use super::feed::TitleKnob;
 use crate::live::{Entry, HudCorner, HudStyle, Kind, MenuLayout};
+use victory_core::bindings::{self, Action as BindAction, Bindings};
+use victory_core::pad::VK_ESCAPE;
 
 /// egui has a text field's keyboard focus (Esc is then its, not the menu's).
 static WANTS_KEYBOARD: AtomicBool = AtomicBool::new(false);
@@ -376,6 +378,7 @@ pub(crate) enum Tab {
     Display,
     Graphics,
     Overlay,
+    Keys,
     Achievements,
     Cheats,
     Tunables,
@@ -383,10 +386,11 @@ pub(crate) enum Tab {
 }
 
 #[cfg(test)]
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Display, "Display"),
     (Tab::Graphics, "Graphics"),
     (Tab::Overlay, "Overlay"),
+    (Tab::Keys, "Keys"),
     (Tab::Achievements, "Achievements"),
     (Tab::Cheats, "Cheats"),
     (Tab::Tunables, "Tunables"),
@@ -452,6 +456,8 @@ pub(crate) struct MenuState {
     /// `quality`, `balanced`, `performance`) and version (`3`, `4`), read
     /// from the saved settings once.
     pub(crate) fsr_next: Option<(String, String)>,
+    /// The action the Keyboard & Mouse page waits for a key or button to bind.
+    pub(crate) rebind: Option<BindAction>,
     /// Optional filter on the Dev tab's launch variables list.
     pub(crate) env_filter: String,
     /// Last hovered or clicked item key on the active tab.
@@ -505,6 +511,7 @@ impl Default for MenuState {
             title_edits: Vec::new(),
             content_height: 0.0,
             fsr_next: None,
+            rebind: None,
             env_filter: String::new(),
             selected_key: String::new(),
             selected_tab: Tab::default(),
@@ -2939,6 +2946,195 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
             let when = if earned { format!("Unlocked on {date}.") } else { "Not unlocked yet.".to_owned() };
             *inspector = InspectorInfo { title: entry.name.clone(), body: format!("{subtitle} {when}"), reset_entry: None };
         }
+    }
+}
+
+// ============================================================================
+// Tab 4b: Keyboard & Mouse (bindings.txt)
+// ============================================================================
+
+/// One action's line on the Keyboard & Mouse page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BindingRow {
+    action: BindAction,
+    /// The action's name in the menu.
+    label: &'static str,
+    /// The keys that drive it, as key caps (`W`, `Shift / ↵`, `LMB`).
+    keys: String,
+    /// Whether the page waits for the key to put here, or the action has none.
+    state: BindingState,
+}
+
+/// What a row's keys say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindingState {
+    /// The action's keys.
+    Keys,
+    /// The page waits for the key or button to bind.
+    Waiting,
+    /// No key drives the action.
+    Unbound,
+}
+
+/// A key as the menu names it: its key-cap name, or its virtual-key code in
+/// hex for one the prompts have no picture for.
+fn binding_key_label(key: u8) -> String {
+    bindings::key_label(key).map_or_else(|| format!("0x{key:02X}"), str::to_owned)
+}
+
+/// The rows of the Keyboard & Mouse page, one per action in the game's order:
+/// each bound key named as its key cap, "Press a key…" for the action the page
+/// waits for, and "Unbound" for an action with no key.
+fn binding_rows(bindings: &Bindings, pending: Option<BindAction>) -> Vec<BindingRow> {
+    BindAction::ALL
+        .iter()
+        .map(|&action| {
+            let keys: Vec<String> = bindings.keys_for(action).iter().map(|&key| binding_key_label(key)).collect();
+            let (keys, state) = if pending == Some(action) {
+                ("Press a key…".to_owned(), BindingState::Waiting)
+            } else if keys.is_empty() {
+                ("Unbound".to_owned(), BindingState::Unbound)
+            } else {
+                (keys.join(" / "), BindingState::Keys)
+            };
+            BindingRow { action, label: action.label(), keys, state }
+        })
+        .collect()
+}
+
+/// The Keyboard & Mouse page: every action, the keys that drive it, and a
+/// click that takes the next key or mouse button (`bindings.txt`), written to
+/// the file and used by the game at once.
+fn keys_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
+    let now = ui.ctx().input(|input| input.time) as f32;
+    // A key or button pressed while the page waited goes to its action now.
+    if let Some(action) = state.rebind
+        && let Some(vk) = super::input::take_captured()
+    {
+        let said = if vk == u16::from(VK_ESCAPE) {
+            format!("{}: unchanged", action.label())
+        } else if let Ok(key) = u8::try_from(vk) {
+            match bindings::set(action, vec![key]) {
+                Ok(()) => match bindings::key_label(key) {
+                    Some(label) => format!("{}: {label}", action.label()),
+                    None => format!("{}: saved", action.label()),
+                },
+                Err(error) => format!("{}: {error}", action.label()),
+            }
+        } else {
+            format!("{}: that key cannot be bound", action.label())
+        };
+        state.note = Some((said, now));
+        state.rebind = None;
+        super::input::capture_cancel();
+    }
+    // If capture was cancelled externally (e.g. closing F1 called `capture_cancel`),
+    // clear `state.rebind` instead of silently re-arming capture on reopen.
+    if state.rebind.is_some() && !super::input::capture_armed() {
+        state.rebind = None;
+    }
+
+    if !bindings::enabled() {
+        note(
+            ui,
+            "Keyboard & mouse controls are off: turn on Keyboard & mouse controls in the launcher to use these keys.",
+            AMBER,
+        );
+        ui.add_space(2.0);
+    }
+    let file = bindings::path().map_or_else(
+        || "bindings.txt (no user folder to keep it in)".to_owned(),
+        |path| path.display().to_string(),
+    );
+    ui.add(egui::Label::new(RichText::new(format!("File: {file}")).size(10.0).monospace().color(DIM)).truncate());
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "Click an action, then press the key or mouse button to use; Esc cancels. \
+                 Saved and used at once; the title's key-cap prompts take the file from the next start.",
+            )
+            .size(10.0)
+            .color(DIM),
+        )
+        .wrap(),
+    );
+
+    let current = bindings::snapshot();
+    let mut section = "";
+    let mut arm = None;
+    let mut clear = None;
+    for row in binding_rows(&current, state.rebind) {
+        if row.action.section() != section {
+            section = row.action.section();
+            section_label(ui, section);
+        }
+        let pending = row.state == BindingState::Waiting;
+        let mut clicked = false;
+        let mut wiped = false;
+        let active = glass_row(
+            ui,
+            state,
+            &format!("bindings.{}", row.action.name()),
+            row.label,
+            Some((row.action.hint(), DIM)),
+            pending.then_some(("PRESS A KEY", TEAL_SOFT, TEAL)),
+            pending,
+            |ui| {
+                if chip_button(ui, &row.keys, pending, true)
+                    .on_hover_text("Click, then press the key or mouse button to use")
+                    .clicked()
+                {
+                    clicked = true;
+                }
+                if row.state == BindingState::Keys
+                    && chip_button(ui, "×", false, true).on_hover_text("Clear this binding").clicked()
+                {
+                    wiped = true;
+                }
+            },
+        );
+        if clicked {
+            arm = Some(row.action);
+        }
+        if wiped {
+            clear = Some(row.action);
+        }
+        if active {
+            *inspector = InspectorInfo {
+                title: row.label.to_owned(),
+                body: format!(
+                    "{} — click the key, then press the key or mouse button to use.",
+                    row.action.hint()
+                ),
+                reset_entry: None,
+            };
+        }
+    }
+    if let Some(action) = arm {
+        state.rebind = Some(action);
+        super::input::capture_next();
+    }
+    if let Some(action) = clear
+        && let Err(error) = bindings::clear(action)
+    {
+        state.note = Some((error, now));
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if chip_button(ui, "Restore the built-in keys", false, true).clicked() {
+            if let Err(error) = bindings::reset() {
+                state.note = Some((error, now));
+            } else {
+                state.note = Some(("Keyboard & mouse: the built-in keys".to_owned(), now));
+            }
+        }
+    });
+    if let Some((text, at)) = &state.note
+        && now - at < 4.5
+    {
+        ui.add_space(4.0);
+        note(ui, text, TEAL);
     }
 }
 
@@ -5988,6 +6184,7 @@ enum SidebarPage {
     Display,
     Graphics,
     Overlay,
+    Keys,
     Achievements,
     Player,
     Vehicles,
@@ -6001,10 +6198,11 @@ enum SidebarPage {
 }
 
 impl SidebarPage {
-    const ALL: [SidebarPage; 13] = [
+    const ALL: [SidebarPage; 14] = [
         SidebarPage::Display,
         SidebarPage::Graphics,
         SidebarPage::Overlay,
+        SidebarPage::Keys,
         SidebarPage::Achievements,
         SidebarPage::Player,
         SidebarPage::Vehicles,
@@ -6022,6 +6220,7 @@ impl SidebarPage {
             SidebarPage::Display
             | SidebarPage::Graphics
             | SidebarPage::Overlay
+            | SidebarPage::Keys
             | SidebarPage::Achievements => SidebarGroup::System,
             SidebarPage::Player
             | SidebarPage::Vehicles
@@ -6039,6 +6238,7 @@ impl SidebarPage {
             SidebarPage::Display => "Display & FPS",
             SidebarPage::Graphics => "Graphics Quality",
             SidebarPage::Overlay => "HUD & Overlay",
+            SidebarPage::Keys => "Keyboard & Mouse",
             SidebarPage::Achievements => "Achievements",
             SidebarPage::Player => "Player & Wanted",
             SidebarPage::Vehicles => "Vehicles",
@@ -6057,6 +6257,7 @@ impl SidebarPage {
             SidebarPage::Display => "Frame rate cap, FSR upscaler & frame generation",
             SidebarPage::Graphics => "Live quality presets & engine graphics knobs",
             SidebarPage::Overlay => "F3 performance HUD, speedometer & menu layout",
+            SidebarPage::Keys => "Rebind the keyboard and mouse keys of each action",
             SidebarPage::Achievements => "The achievements the title unlocked, kept on this PC",
             SidebarPage::Player => "Survivability, abilities, wanted level & teleport",
             SidebarPage::Vehicles => "Vehicle physics toys & clickable class spawner",
@@ -6075,6 +6276,7 @@ impl SidebarPage {
             Tab::Display => SidebarPage::Display,
             Tab::Graphics => SidebarPage::Graphics,
             Tab::Overlay => SidebarPage::Overlay,
+            Tab::Keys => SidebarPage::Keys,
             Tab::Achievements => SidebarPage::Achievements,
             Tab::Cheats => match state.cheat_subtab {
                 CheatSubTab::Player => SidebarPage::Player,
@@ -6095,6 +6297,7 @@ impl SidebarPage {
             SidebarPage::Display => state.tab = Tab::Display,
             SidebarPage::Graphics => state.tab = Tab::Graphics,
             SidebarPage::Overlay => state.tab = Tab::Overlay,
+            SidebarPage::Keys => state.tab = Tab::Keys,
             SidebarPage::Achievements => state.tab = Tab::Achievements,
             SidebarPage::Player => {
                 state.tab = Tab::Cheats;
@@ -6261,6 +6464,14 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
     if !visible_pages.contains(&active_page) {
         active_page = SidebarPage::Display;
         active_page.apply_to_state(state);
+    }
+    // Only the Keyboard & Mouse page keeps a key back from the menu and the
+    // title; leaving it (or searching, which hides the page) stops waiting.
+    if state.rebind.is_some()
+        && (state.tab != Tab::Keys || !state.global_search.trim().is_empty())
+    {
+        state.rebind = None;
+        super::input::capture_cancel();
     }
 
     super::feed::set_menu_open(super::overlay_active());
@@ -6619,6 +6830,7 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
                             Tab::Display => display_tab(ui, stats, state, &mut inspector),
                             Tab::Graphics => graphics_tab(ui, state, &mut inspector),
                             Tab::Overlay => overlay_tab(ui, state, &mut inspector),
+                            Tab::Keys => keys_tab(ui, state, &mut inspector),
                             Tab::Achievements => achievements_tab(ui, state, &mut inspector),
                             Tab::Cheats => cheats_tab(ui, state, &mut inspector),
                             Tab::Tunables => tunables_tab(ui, state, &mut inspector),
@@ -6909,6 +7121,43 @@ pub(crate) mod tests {
         assert_eq!(current_fps_cap_label(true, 16.667), "60 FPS  (16.7 ms)");
         assert_eq!(current_fps_cap_label(true, 33.333), "30 FPS  (33.3 ms)");
         assert_eq!(current_fps_cap_label(true, 10.0), "100 FPS  (10.0 ms)");
+    }
+
+    #[test]
+    fn the_keyboard_page_lists_every_action_with_its_keys() {
+        let bindings = Bindings::built_in();
+        let rows = binding_rows(&bindings, None);
+        assert_eq!(rows.len(), BindAction::ALL.len());
+        assert_eq!(
+            rows.iter().map(|row| row.action).collect::<Vec<_>>(),
+            BindAction::ALL.to_vec()
+        );
+        let of = |action: BindAction| rows.iter().find(|row| row.action == action).unwrap();
+        assert_eq!(of(BindAction::Forward).keys, "W");
+        assert_eq!(of(BindAction::Sprint).keys, "Shift / \u{21b5}");
+        assert_eq!(of(BindAction::Shoot).keys, "LMB");
+        assert_eq!(of(BindAction::Jump).state, BindingState::Keys);
+        assert!(rows.iter().all(|row| !row.label.is_empty()));
+
+        // The action the page waits for says so, and only that one.
+        let waiting = binding_rows(&bindings, Some(BindAction::Jump));
+        let jump = waiting.iter().find(|row| row.action == BindAction::Jump).unwrap();
+        assert_eq!((jump.keys.as_str(), jump.state), ("Press a key\u{2026}", BindingState::Waiting));
+        assert_eq!(waiting.iter().filter(|row| row.state == BindingState::Waiting).count(), 1);
+
+        // An action with no key says that instead.
+        let mut cleared = Bindings::built_in();
+        cleared.set(BindAction::Jump, Vec::new());
+        let rows = binding_rows(&cleared, None);
+        let jump = rows.iter().find(|row| row.action == BindAction::Jump).unwrap();
+        assert_eq!((jump.keys.as_str(), jump.state), ("Unbound", BindingState::Unbound));
+
+        // A key the prompts have no picture for is still named, by its code.
+        let mut unnamed = Bindings::built_in();
+        unnamed.set(BindAction::Jump, vec![0x70]);
+        let rows = binding_rows(&unnamed, None);
+        let jump = rows.iter().find(|row| row.action == BindAction::Jump).unwrap();
+        assert_eq!(jump.keys, "0x70");
     }
 
     /// Every HUD style and every drawer tab builds cleanly without panicking.
