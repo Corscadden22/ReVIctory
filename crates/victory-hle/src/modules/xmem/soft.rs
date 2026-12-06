@@ -1299,8 +1299,11 @@ pub(super) fn freed(base: usize, len: usize) {
     }
     let mut physical = super::physical();
     // The bytes handed back to ordinary mapping: no read in place of these
-    // may meet the change, and reads of other bytes go on.
-    let _changing = victory_gpu::title_memory_remapping_of(base, len);
+    // may meet the change, and reads of other bytes go on. Align to PAGE
+    // because `take()` unmaps full 64 KiB page entries covering `[base, base+len)`.
+    let first = base - base % PAGE;
+    let end = base.saturating_add(len).next_multiple_of(PAGE);
+    let _changing = victory_gpu::title_memory_remapping_of(first, end.saturating_sub(first));
     take(&mut physical, base, len);
 }
 
