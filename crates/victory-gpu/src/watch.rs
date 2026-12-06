@@ -3791,22 +3791,22 @@ fn hot_rest() -> std::time::Duration {
 
 /// Maximum hot-block rest duration for aliased page-pool blocks guarded via
 /// [`protect_alias_was`] / [`protect_aliases_batch`] (`VICTORY_ALIAS_HOT_MS`,
-/// default `50` ms; `0` = uncapped, uses full [`hot_rest`]).
+/// default `150` ms; `0` = uncapped, uses full [`hot_rest`]).
 ///
 /// When a streaming page-pool alias block rests unguarded for the full
 /// 1,000-1,250 ms `VICTORY_GUARD_HOT` window, every soft-table page aliasing
 /// it stays unsettled (`WAITING` / `Seen::Open`), defeating `VICTORY_SOFT_KNOWN`
 /// and forcing `windows outside buffers` to re-copy static streamed geometry
 /// on every submission (12.5/frame -> 183 MB/frame during fast driving).
-/// Capping alias rest to 50 ms still suppresses intra-burst fault storms while
-/// letting streamed pool blocks settle ~20x faster.
+/// Capping alias rest to 150 ms suppresses intra-burst fault/claim-spin storms
+/// while still letting streamed pool blocks settle ~7x faster.
 fn alias_hot_cap() -> std::time::Duration {
     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let ms = *MS.get_or_init(|| {
         std::env::var("VICTORY_ALIAS_HOT_MS")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(50)
+            .unwrap_or(150)
     });
     if ms == 0 {
         std::time::Duration::MAX
