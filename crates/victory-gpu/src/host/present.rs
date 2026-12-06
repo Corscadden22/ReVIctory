@@ -163,12 +163,17 @@ pub(super) struct Meter {
     #[cfg(feature = "diagnostics")]
     pub(super) copy_stats_frames: u64,
     pub(super) drawn: u64,
+    pub(super) last_frame_drawn: u64,
+    pub(super) last_sub_cpu_us: u64,
+    pub(super) last_sub_gpu_us: u64,
+    pub(super) last_pres_us: u64,
     pub(super) logged: std::time::Instant,
 }
 
 impl Meter {
     pub(super) fn new() -> Self {
         let now = std::time::Instant::now();
+        let drawn = crate::draw::drawn();
         Meter {
             last_present: windows::Win32::Foundation::S_OK,
             since: now,
@@ -177,7 +182,11 @@ impl Meter {
             frames: 0,
             #[cfg(feature = "diagnostics")]
             copy_stats_frames: 0,
-            drawn: crate::draw::drawn(),
+            drawn,
+            last_frame_drawn: drawn,
+            last_sub_cpu_us: SUBMISSION_US[0].load(Ordering::Relaxed),
+            last_sub_gpu_us: SUBMISSION_US[1].load(Ordering::Relaxed),
+            last_pres_us: PRESENT_US.load(Ordering::Relaxed),
             logged: now,
         }
     }
@@ -210,6 +219,30 @@ impl Meter {
         let now = std::time::Instant::now();
         let dt_ms = now.saturating_duration_since(self.last_frame).as_secs_f32() * 1000.0;
         self.last_frame = now;
+        if victory_core::logging::stats_enabled() {
+            let cur_drawn = crate::draw::drawn();
+            let cur_cpu = SUBMISSION_US[0].load(Ordering::Relaxed);
+            let cur_gpu = SUBMISSION_US[1].load(Ordering::Relaxed);
+            let cur_pres = PRESENT_US.load(Ordering::Relaxed);
+            let d_draws = cur_drawn.saturating_sub(self.last_frame_drawn);
+            let prep_ms = cur_cpu.saturating_sub(self.last_sub_cpu_us) as f64 / 1000.0;
+            let gpu_wait_ms = cur_gpu.saturating_sub(self.last_sub_gpu_us) as f64 / 1000.0;
+            let pres_ms = cur_pres.saturating_sub(self.last_pres_us) as f64 / 1000.0;
+            self.last_frame_drawn = cur_drawn;
+            self.last_sub_cpu_us = cur_cpu;
+            self.last_sub_gpu_us = cur_gpu;
+            self.last_pres_us = cur_pres;
+            if self.frames > 0 && dt_ms >= 50.0 {
+                let making = crate::pipeline::making();
+                let token = crate::frame::current();
+                meter_lines(move || {
+                    tracing::info!(
+                        target: victory_core::logging::STATS_TARGET,
+                        "stutter: frame={dt_ms:.1}ms (prep {prep_ms:.1}ms, gpu_wait {gpu_wait_ms:.1}ms, present {pres_ms:.1}ms) | draws={d_draws} | pipe_making={making} | token={token}"
+                    );
+                });
+            }
+        }
         if self.frame_ms.len() < 2048 {
             self.frame_ms.push(dt_ms);
         }

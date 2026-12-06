@@ -249,6 +249,7 @@ enum What {
     PhoneYoutube,
     Prepare,
     Log,
+    LogStats,
     ToolsLogs,
     CheckUpdates,
     // Settings -> Engine & Cache
@@ -316,7 +317,7 @@ const fn upsc_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'s
 }
 
 const fn game_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Settings(SettingsSub::Game), kind, label, help, at: [260, y, 856, 48] }
+    Widget { what, scope: Scope::Settings(SettingsSub::Game), kind, label, help, at: [260, y, 856, 46] }
 }
 
 const fn eng_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
@@ -331,7 +332,7 @@ const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], hel
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 61] = [
+const WIDGETS: [Widget; 62] = [
     // --- Global top bar (46px high, sharp hairline-separated cells) ---
     Widget { what: What::TabPlay, scope: Scope::Global, kind: Kind::Tab, label: "PLAY", help: "Hero launch hub with quick profile switch, display summary, and launch controls.", at: [192, 0, 114, 46] },
     Widget { what: What::TabSettings, scope: Scope::Global, kind: Kind::Tab, label: "SETTINGS", help: "Display, upscaling, gameplay, engine cache, and custom launch overrides.", at: [306, 0, 124, 46] },
@@ -371,13 +372,14 @@ const WIDGETS: [Widget; 61] = [
     // --- Settings -> Gameplay & Startup (Unified single-column rows) ---
     button(What::Browse, Scope::Settings(SettingsSub::Game), "BROWSE", [998, 130, 118, 32], "Locate game_scarlett_master.exe. Detected automatically when victory.exe is placed in the game's folder."),
     game_row(What::Kbm, Kind::Switch, "Keyboard & mouse controls", 174, "Enables full PC keyboard & mouse support: GTA V PC bindings (F2 or ` locks mouse look), unaccelerated Raw Input, direct 1:1 mouse camera, W/S keyboard driving, and free vehicle camera (auto hold)."),
-    game_row(What::Prompts, Kind::Dropdown, "Button prompts", 222, "Replaces the game's Xbox controller button icons with PlayStation symbols or keyboard key caps (VICTORY_PROMPTS)."),
-    game_row(What::SkipIntro, Kind::Switch, "Skip starting intro", 270, "Skips only the game's 4K startup intro movie. In-game cutscenes, TVs, phone calls, and menu backgrounds still play normally."),
-    game_row(What::PhoneYoutube, Kind::Switch, "Phone web apps", 318, "Adds live YouTube & DuckDuckGo apps (via Edge WebView2) to the in-game 3D phone home screen (VICTORY_PHONE_YOUTUBE=1). Off by default."),
-    game_row(What::Prepare, Kind::Switch, "Auto-warm before playing", 366, "Automatically translates shaders and warms used pipelines before each launch. Quick when already up to date."),
-    button(What::ToolsLogs, Scope::Settings(SettingsSub::Game), "OPEN FOLDER", [894, 424, 114, 28], "Opens the folder where run logs and launcher output are kept."),
-    game_row(What::Log, Kind::Switch, "Write run logs", 414, "Saves a log of each run in %LOCALAPPDATA%\\revictory\\logs."),
-    button(What::CheckUpdates, Scope::Settings(SettingsSub::Game), "CHECK FOR UPDATES", [944, 496, 156, 30], "Asks GitHub for the newest release and opens its page when there is one newer than this build."),
+    game_row(What::Prompts, Kind::Dropdown, "Button prompts", 220, "Replaces the game's Xbox controller button icons with PlayStation symbols or keyboard key caps (VICTORY_PROMPTS)."),
+    game_row(What::SkipIntro, Kind::Switch, "Skip starting intro", 266, "Skips only the game's 4K startup intro movie. In-game cutscenes, TVs, phone calls, and menu backgrounds still play normally."),
+    game_row(What::PhoneYoutube, Kind::Switch, "Phone web apps", 312, "Adds live YouTube & DuckDuckGo apps (via Edge WebView2) to the in-game 3D phone home screen (VICTORY_PHONE_YOUTUBE=1). Off by default."),
+    game_row(What::Prepare, Kind::Switch, "Auto-warm before playing", 358, "Automatically translates shaders and warms used pipelines before each launch. Quick when already up to date."),
+    button(What::ToolsLogs, Scope::Settings(SettingsSub::Game), "OPEN FOLDER", [894, 413, 114, 28], "Opens the folder where run logs and launcher output are kept."),
+    game_row(What::Log, Kind::Switch, "Write run logs", 404, "Saves a log of each run in %LOCALAPPDATA%\\revictory\\logs."),
+    game_row(What::LogStats, Kind::Switch, "Extra diagnostic logging", 450, "Enables VICTORY_STATS_LOG=1 and VICTORY_MEM_BREAKDOWN=1: logs per-second frame pacing (p50/p95/p99/1% low), >50ms stutter spikes, GPU timings, queue stalls, VRAM and memory breakdown."),
+    button(What::CheckUpdates, Scope::Settings(SettingsSub::Game), "CHECK FOR UPDATES", [944, 516, 156, 30], "Asks GitHub for the newest release and opens its page when there is one newer than this build."),
     // --- Settings -> Engine & Cache (Single-column engine rows + unified bottom Cache strip) ---
     button(What::PresetFast, Scope::Settings(SettingsSub::Engine), "FAST (REC.)", [728, 117, 104, 28], "Enables the recommended fast renderer, expanded streaming limits, software page table, and GPU optimizations."),
     button(What::Safe, Scope::Settings(SettingsSub::Engine), "SAFE MODE", [836, 117, 94, 28], "Turns newer optimizations off: the first preset to try if something goes wrong."),
@@ -879,6 +881,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::Stream => &mut c.stream,
         What::Soft => &mut c.soft,
         What::Log => &mut c.log,
+        What::LogStats => &mut c.log_stats,
         What::GpuOpt => &mut c.gpu_opt,
         What::Prepare => &mut c.prepare,
         What::SkipIntro => &mut c.skip_intro,
@@ -1655,6 +1658,7 @@ fn short_row_desc(what: What) -> Option<&'static str> {
         What::PhoneYoutube => "Adds live WebView2 YouTube & DuckDuckGo apps to the in-game 3D phone.",
         What::Prepare => "Automatically translates stale shaders and warms used pipelines on launch.",
         What::Log => "Saves a per-run diagnostic log in %LOCALAPPDATA%\\revictory\\logs.",
+        What::LogStats => "Logs frame pacing (p99/1% low), >50ms stutter spikes, GPU timings, VRAM & memory breakdown.",
         What::Threads => "Parallel command-list translation thread budget scaled to your CPU.",
         What::Inplace => "Direct virtual memory window mapping for reduced CPU copy overhead.",
         _ => return None,
@@ -2324,12 +2328,12 @@ fn draw_settings(c: &Canvas, s: &State) {
             c.line_argb(260, 172, 1116, 172, 1.0, HAIRLINE_SOFT_ARGB);
 
             // Slim bottom ReVIctory Updates strip.
-            let upd_box = [260, 482, 856, 58];
+            let upd_box = [260, 504, 856, 54];
             c.slate_panel(upd_box, PANEL_BG_ARGB, HAIRLINE_ARGB);
-            c.fill_rect_argb([upd_box[0] + 16, upd_box[1] + 25, 6, 6], 0xff00_0000 | GOOD);
+            c.fill_rect_argb([upd_box[0] + 16, upd_box[1] + 24, 6, 6], 0xff00_0000 | GOOD);
             c.text(
                 concat!("ReVIctory Launcher  v", env!("CARGO_PKG_VERSION")),
-                [upd_box[0] + 32, upd_box[1] + 11, 320, 18],
+                [upd_box[0] + 32, upd_box[1] + 9, 320, 18],
                 12,
                 700,
                 INK,
@@ -2337,7 +2341,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             );
             c.text(
                 "Check GitHub Releases for newer runtime or launcher builds.",
-                [upd_box[0] + 32, upd_box[1] + 31, 600, 16],
+                [upd_box[0] + 32, upd_box[1] + 29, 600, 16],
                 11,
                 400,
                 DIM,
@@ -3347,6 +3351,9 @@ fn pressed(window: HWND, n: usize, back: bool) {
                 s.open_dropdown = None;
                 if let Some(b) = switch_of(w.what, &mut s.choices) {
                     *b = !*b;
+                }
+                if w.what == What::LogStats && s.choices.log_stats {
+                    s.choices.log = true;
                 }
             });
             if matches!(w.what, What::Fast | What::GpuOpt) {

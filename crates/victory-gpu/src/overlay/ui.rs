@@ -2905,12 +2905,24 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
             kv(ui, "Points", format!("{points} of {most}"), TEXT);
             ui.label(
                 RichText::new(
-                    "Kept in %LOCALAPPDATA%\\revictory\\achievements.txt. Names and points come from \
-                     achievements-list.txt beside it (none ships with ReVIctory).",
+                    "Kept in %LOCALAPPDATA%\\revictory\\achievements.txt. Names, descriptions and points \
+                     are read from achievements-list.txt in that folder or beside victory.exe.",
                 )
                 .size(10.0)
                 .color(FAINT),
             );
+            ui.horizontal(|ui| {
+                if chip_button(ui, "Reload list", false, true).clicked() {
+                    let n = crate::achieve::reload_list();
+                    let now = ui.ctx().input(|i| i.time) as f32;
+                    let msg = if n > 0 {
+                        format!("Achievements list loaded ({n} entries)")
+                    } else {
+                        "No achievements-list.txt found in %LOCALAPPDATA%\\revictory or beside victory.exe".to_owned()
+                    };
+                    state.note = Some((msg, now));
+                }
+            });
         });
     if list.is_empty() {
         ui.add_space(4.0);

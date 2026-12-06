@@ -69,13 +69,51 @@ struct State {
     shown: Option<(Toast, Instant)>,
 }
 
+/// Searches for `achievements-list.txt` in the achievements directory
+/// (`%LOCALAPPDATA%\revictory` or `VICTORY_ACHIEVEMENTS_DIR`), beside the
+/// running executable, and in the current working directory.
+fn load_list() -> Vec<Entry> {
+    let mut candidates = Vec::new();
+    if let Some(h) = home() {
+        candidates.push(h.join(LIST_FILE));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join(LIST_FILE));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join(LIST_FILE));
+    }
+    for path in candidates {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let parsed = parse_list(&text);
+            if !parsed.is_empty() {
+                tracing::info!(
+                    file = %shown_path(&path),
+                    listed = parsed.len(),
+                    "achievements: loaded list"
+                );
+                return parsed;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Reloads `achievements-list.txt` from disk (e.g. after the player drops a
+/// list file into `%LOCALAPPDATA%\revictory\` or beside `victory.exe`).
+pub(crate) fn reload_list() -> usize {
+    let fresh = load_list();
+    let count = fresh.len();
+    lock().list = fresh;
+    count
+}
+
 fn state() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     STATE.get_or_init(|| {
-        let list = home()
-            .map(|h| h.join(LIST_FILE))
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .map_or_else(Vec::new, |text| parse_list(&text));
+        let list = load_list();
         let mut earned = BTreeMap::new();
         let files = files();
         for file in &files {

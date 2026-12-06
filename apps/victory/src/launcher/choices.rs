@@ -158,6 +158,9 @@ pub(super) struct Choices {
     /// Index of [`THREAD_PROFILES`] (`VICTORY_THIN_THREADS` / `VICTORY_WIDE_THREADS`).
     pub threads: usize,
     pub log: bool,
+    /// Include extra stats, GPU timings, memory breakdown, and >50ms stutter
+    /// spike diagnostics in the run log (`VICTORY_STATS_LOG=1`, `VICTORY_MEM_BREAKDOWN=1`).
+    pub log_stats: bool,
     /// Skip only the game's 4K startup intro movie (leaves in-game cutscenes intact).
     pub skip_intro: bool,
     /// Shaders translated and used pipelines warmed before each start.
@@ -272,6 +275,7 @@ impl Default for Choices {
             inplace: 1,
             threads: 0,
             log: true,
+            log_stats: false,
             skip_intro: false,
             prepare: false,
             prompts: 0,
@@ -427,6 +431,7 @@ impl Choices {
             c.threads = pos;
         }
         c.log = on("log", c.log);
+        c.log_stats = on("log_stats", c.log_stats);
         c.skip_intro = on("skip_intro", c.skip_intro);
         c.prepare = on("prepare", c.prepare);
         if let Some(key) = own.get("prompts")
@@ -478,6 +483,7 @@ impl Choices {
             ("inplace", inplace.as_str()),
             ("threads", threads),
             ("log", bit(self.log)),
+            ("log_stats", bit(self.log_stats)),
             ("skip_intro", bit(self.skip_intro)),
             ("prepare", bit(self.prepare)),
             ("prompts", prompts),
@@ -599,6 +605,10 @@ impl Choices {
         }
         if self.phone_youtube {
             set("VICTORY_PHONE_YOUTUBE", "1");
+        }
+        if self.log_stats {
+            set("VICTORY_STATS_LOG", "1");
+            set("VICTORY_MEM_BREAKDOWN", "1");
         }
         let out_res = self.output.trim();
         if !out_res.is_empty() && !out_res.eq_ignore_ascii_case("3840x2160") {
@@ -729,6 +739,7 @@ mod tests {
             inplace: 2,
             threads: 4,
             log: false,
+            log_stats: true,
             skip_intro: true,
             prepare: true,
             prompts: 1,
@@ -919,6 +930,14 @@ mod tests {
         }
         // Skip intro sets VICTORY_SKIP_BINK=intro (and stays unset when off).
         assert!(!s.contains_key("VICTORY_SKIP_BINK"));
+        // Extra diagnostic logging sets VICTORY_STATS_LOG=1 and VICTORY_MEM_BREAKDOWN=1 (off by default).
+        assert!(!s.contains_key("VICTORY_STATS_LOG"));
+        assert!(!s.contains_key("VICTORY_MEM_BREAKDOWN"));
+        let diag = Choices { log_stats: true, ..Choices::default() };
+        assert!(Choices::read(&diag.own(), "").log_stats);
+        let diag_env = diag.settings(false);
+        assert_eq!(diag_env["VICTORY_STATS_LOG"], "1");
+        assert_eq!(diag_env["VICTORY_MEM_BREAKDOWN"], "1");
         let skipped = Choices { skip_intro: true, ..Choices::default() }.settings(false);
         assert_eq!(skipped["VICTORY_SKIP_BINK"], "intro");
         // Button prompts set VICTORY_PROMPTS=playstation|keyboard (unset for Xbox default).
