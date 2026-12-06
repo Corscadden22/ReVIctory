@@ -20,6 +20,8 @@ use crate::resource::PAGEABLE_IIDS;
 
 #[cfg(windows)]
 pub(crate) mod thin;
+#[cfg(windows)]
+pub use thin::default_threads as default_thin_threads;
 pub(crate) mod groups;
 pub(crate) mod syncs;
 

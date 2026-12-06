@@ -26,6 +26,12 @@
 //! right after. Objects named (pipelines, resources) must live until the list
 //! has run; a recording the title resets or releases without submitting it is
 //! not run any further.
+//!
+//! `VICTORY_THIN_THREADS=<n>` starts `n` translating threads (1 to 32). Unset,
+//! [`default_threads`] scales them to the machine: the logical processors it
+//! has (`std::thread::available_parallelism`) less the two left to the title
+//! and to the thread that submits lists, and never fewer than one or more
+//! than 32. A switch value overrides that exactly, as before.
 
 use super::*;
 use std::collections::VecDeque;
@@ -1148,8 +1154,39 @@ fn back_list(kind: u32) -> This {
     Box::into_raw(super::boxed_lazy(kind)).cast_const().cast()
 }
 
+/// The fewest translating threads there are, even on a machine that cannot
+/// spare one.
+const MIN_THREADS: usize = 1;
+
+/// The most translating threads there are, also with `VICTORY_THIN_THREADS`
+/// set higher (the cap it had before it was scaled to the machine).
+const MAX_THREADS: usize = 32;
+
+/// How many translating threads to start when `VICTORY_THIN_THREADS` is unset,
+/// on a machine with `cpus` logical processors.
+///
+/// The title records and submits lists on its own threads, so two processors
+/// are left to it: `cpus - 2`, at least one and at most 32. A machine with 6
+/// processors gets 4, one with 8 gets 6, and one with 32 gets 30.
+pub fn default_threads(cpus: usize) -> usize {
+    cpus.saturating_sub(2).clamp(MIN_THREADS, MAX_THREADS)
+}
+
+/// [`default_threads`] for this machine, or `VICTORY_THIN_THREADS` if it is
+/// set: a value that does not parse leaves the default, and any value is
+/// clamped to one to 32 as before.
+fn threads_for(setting: Option<&str>, cpus: usize) -> usize {
+    match setting.and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) => n.clamp(MIN_THREADS, MAX_THREADS),
+        None => default_threads(cpus),
+    }
+}
+
 fn start() {
-    let requested = std::env::var("VICTORY_THIN_THREADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8usize).clamp(1, 32);
+    let requested = threads_for(
+        std::env::var("VICTORY_THIN_THREADS").ok().as_deref(),
+        std::thread::available_parallelism().map_or(8, |n| n.get()),
+    );
     let threads = match crate::cores::list_other_cpus() {
         Some(cap) if requested > cap => {
             tracing::info!(requested, cap, "capping list translators to non-fast CPU set count (VICTORY_LIST_OTHER=1)");
@@ -1899,6 +1936,47 @@ const MINE: [(usize, *const ()); 50] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `VICTORY_THIN_THREADS` unset: two logical processors are left to the
+    /// title and the thread that submits lists, whatever the machine has.
+    #[test]
+    fn the_default_threads_leave_the_title_its_processors() {
+        assert_eq!(default_threads(4), 2);
+        assert_eq!(default_threads(6), 4);
+        assert_eq!(default_threads(8), 6);
+        assert_eq!(default_threads(12), 10);
+        assert_eq!(default_threads(16), 14);
+        assert_eq!(default_threads(32), 30);
+    }
+
+    /// The default never asks for no thread at all (a machine with fewer
+    /// processors than the rule leaves two) and never goes over the 32 the
+    /// switch was capped at before.
+    #[test]
+    fn the_default_threads_stay_between_one_and_thirty_two() {
+        for cpus in 0..=256 {
+            let n = default_threads(cpus);
+            assert!((1..=32).contains(&n), "{cpus} processors gave {n}");
+        }
+        assert_eq!(default_threads(0), 1);
+        assert_eq!(default_threads(1), 1);
+        assert_eq!(default_threads(2), 1);
+        assert_eq!(default_threads(3), 1);
+        assert_eq!(default_threads(64), 32);
+        assert_eq!(default_threads(usize::MAX), 32);
+    }
+
+    /// A set `VICTORY_THIN_THREADS` still decides by itself: trimmed, clamped
+    /// to one to 32, and a value that is not a number leaves the default.
+    #[test]
+    fn the_switch_overrides_the_default() {
+        assert_eq!(threads_for(Some("3"), 32), 3);
+        assert_eq!(threads_for(Some(" 10 "), 32), 10);
+        assert_eq!(threads_for(Some("0"), 32), 1);
+        assert_eq!(threads_for(Some("64"), 32), 32);
+        assert_eq!(threads_for(Some("many"), 32), default_threads(32));
+        assert_eq!(threads_for(None, 6), default_threads(6));
+    }
 
     /// Every method of the tables that records is written down too: what is
     /// left in both tables alike records nothing.

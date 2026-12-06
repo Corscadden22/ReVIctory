@@ -32,7 +32,6 @@ const FAST: Set = &[
     ("VICTORY_UP_QUEUE", "1"),
     ("VICTORY_JOIN_BARRIERS", "1"),
     ("VICTORY_WIDE_SPIN", "200"),
-    ("VICTORY_THIN_THREADS", "12"),
     ("VICTORY_PLACED_ORDER", "1"),
     ("VICTORY_GPU_ONLY", "1"),
     ("VICTORY_ASYNC_ALIAS", "1"),
@@ -217,12 +216,16 @@ pub(super) const PROMPT_STYLES: [(&str, &str); 3] = [
     ("keyboard", "Keyboard"),
 ];
 
-/// Logical CPU count used to auto-scale worker threads.
+/// Logical CPU count used to auto-scale worker threads (8 if Windows cannot
+/// say, as the game's own thin-list default does).
 pub(super) fn logical_cpus() -> usize {
-    std::thread::available_parallelism().map_or(16, usize::from)
+    std::thread::available_parallelism().map_or(8, usize::from)
 }
 
-/// CPU-scaled `(thin, wide)` worker thread counts for profile `idx` on `logical` CPUs.
+/// CPU-scaled `(thin, wide)` worker thread counts for profile `idx` on
+/// `logical` CPUs. Auto's thin count comes from the game's own rule
+/// ([`victory_gpu::list::default_thin_threads`]) so that the launcher and the
+/// game cannot disagree about it.
 pub(super) fn threads_for(idx: usize, logical: usize) -> (usize, usize) {
     let n = logical.max(2);
     match idx {
@@ -230,7 +233,7 @@ pub(super) fn threads_for(idx: usize, logical: usize) -> (usize, usize) {
         2 => ((n / 2).clamp(3, 12), (n / 4).clamp(2, 6)),           // Medium
         3 => ((n * 3 / 4).clamp(4, 16), (n * 3 / 8).clamp(2, 10)),  // High
         4 => (n.clamp(4, 20), (n / 2).clamp(2, 12)),                // Max
-        _ => ((n * 3 / 4).clamp(4, 16), (n / 3).clamp(2, 10)),      // Auto
+        _ => (victory_gpu::list::default_thin_threads(n), (n / 3).clamp(2, 10)), // Auto
     }
 }
 
@@ -541,7 +544,13 @@ impl Choices {
         let mut set = |k: &str, v: &str| out.insert(k.to_owned(), v.to_owned());
         if self.fast {
             let (thin, wide) = thread_counts(self.threads);
-            set("VICTORY_THIN_THREADS", &thin.to_string());
+            // Auto (profile 0) leaves `VICTORY_THIN_THREADS` unset: the game
+            // scales the default to the machine with
+            // `victory_gpu::list::default_thin_threads`, so the rule lives in
+            // one place. Low..Max are explicit choices and pin a count.
+            if self.threads != 0 {
+                set("VICTORY_THIN_THREADS", &thin.to_string());
+            }
             set("VICTORY_WIDE_THREADS", &wide.to_string());
         }
         if self.inplace > 0 {
@@ -820,14 +829,17 @@ mod tests {
         let (max_thin, max_wide) = thread_counts(4);
         assert_eq!(ip["VICTORY_THIN_THREADS"], max_thin.to_string());
         assert_eq!(ip["VICTORY_WIDE_THREADS"], max_wide.to_string());
+        // Auto (the default) leaves the thin count to the game's own CPU rule.
+        assert!(!opt.contains_key("VICTORY_THIN_THREADS"));
+        assert_eq!(opt["VICTORY_WIDE_THREADS"], thread_counts(0).1.to_string());
         // Scaling across smaller and larger CPUs for every preset.
         assert_eq!(threads_for(0, 8), (6, 2));
         assert_eq!(threads_for(1, 8), (3, 1));
         assert_eq!(threads_for(4, 8), (8, 4));
-        assert_eq!(threads_for(0, 16), (12, 5));
+        assert_eq!(threads_for(0, 16), (14, 5));
         assert_eq!(threads_for(2, 16), (8, 4));
         assert_eq!(threads_for(4, 16), (16, 8));
-        assert_eq!(threads_for(0, 32), (16, 10));
+        assert_eq!(threads_for(0, 32), (30, 10));
         assert_eq!(threads_for(4, 32), (20, 12));
         // Skip intro sets VICTORY_SKIP_BINK=intro (and stays unset when off).
         assert!(!s.contains_key("VICTORY_SKIP_BINK"));
