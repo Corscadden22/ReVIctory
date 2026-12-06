@@ -1,4 +1,4 @@
-﻿//! Host descriptor heaps behind the title's shader-visible heaps (decision
+//! Host descriptor heaps behind the title's shader-visible heaps (decision
 //! 0007, step 3). Translated shaders index the heaps directly at the
 //! title's descriptor positions, so each host heap keeps the title heap's
 //! order: slot `i` is made from what the title wrote at slot `i`, when it
@@ -580,32 +580,61 @@ enum Stand {
 }
 
 /// The stand-ins made so far, for [`HostHeap::neutral_census`]: the five
-/// shapes with alpha 0.5, then with alpha 1 ([`standin_opaque`]).
+/// shapes with transparent alpha 0, then with alpha 1 ([`standin_opaque`]).
 static NEUTRALS: [std::sync::OnceLock<Option<ID3D12Resource>>; 10] = [const { std::sync::OnceLock::new() }; 10];
 
-/// Whether the gray stand-in is opaque, alpha 1 (`VICTORY_STANDIN_OPAQUE`,
-/// on; `0`: alpha 0.5, as before; A/B-able).
+/// Whether the gray stand-in is opaque, alpha 1, for alpha-capable formats
+/// (`VICTORY_STANDIN_OPAQUE=1`; off: alpha 0, transparent).
 ///
-/// Leaves, grass and fences are cut out by their textures' alpha: a slot of
-/// theirs that shows the stand-in for a frame while its texture is replaced
-/// (play-20261128-020321: 190,053 stand-ins given to slots that had shown a
-/// texture, gray road patches seen, a class of trees gone for one frame) can
-/// leave every tree that reads it out of that frame where their test asks
-/// for more than one half. Opaque, they are gray for that frame instead.
-const fn standin_opaque() -> bool {
-    true
+/// A slot that shows the stand-in for a frame while its texture is being
+/// replaced must not draw what the texture used to: smoke, particle and decal
+/// billboards are alpha-blended and were drawn as gray quads around emitters,
+/// and alpha-tested cutouts (leaves, grass, fences) as solid gray cards once
+/// the stand-in's alpha passed their test (MiniVI #420). Transparent, both
+/// vanish until the real texture is there. Opaque is the opposite trade, kept
+/// as the switch: cutouts are gray for that frame instead of gone. Formats
+/// with no alpha channel are always opaque, whatever this says
+/// ([`format_without_alpha`]), since their hardware views read alpha 1.
+fn standin_opaque() -> bool {
+    crate::switch::on("VICTORY_STANDIN_OPAQUE")
 }
 
 /// A 1x1 gray texture of shape `stand`, in the place of one that is not there
-/// yet; made at its first use.
-fn neutral_of(stand: Stand) -> Option<&'static ID3D12Resource> {
-    let opaque = standin_opaque();
+/// yet; made at its first use. `opaque`: alpha 1 ([`neutral_is_opaque`]).
+fn neutral_of(stand: Stand, opaque: bool) -> Option<&'static ID3D12Resource> {
     NEUTRALS[stand as usize + 5 * usize::from(opaque)].get_or_init(|| make_neutral(stand, opaque)).as_ref()
 }
 
-/// The texel of the stand-in: gray, with alpha 1 if `opaque`, else 0.5.
+/// Whether the stand-in for `format` is opaque: asked for
+/// ([`standin_opaque`]) or a format whose views' alpha is 1 whatever the
+/// texel holds ([`format_without_alpha`]), so it stays gray rather than
+/// becoming transparent with the alpha-capable formats' 0.
+const fn neutral_is_opaque(format: u32, asked: bool) -> bool {
+    asked || format_without_alpha(format)
+}
+
+/// Whether DXGI `format` (the host's numbering) has no alpha channel in its
+/// shader resource view, so hardware reads 1 in alpha: the formats a gray
+/// stand-in must stay opaque for.
+const fn format_without_alpha(format: u32) -> bool {
+    matches!(
+        DXGI_FORMAT(format as i32),
+        DXGI_FORMAT_BC5_TYPELESS
+            | DXGI_FORMAT_BC5_UNORM
+            | DXGI_FORMAT_R8G8_TYPELESS
+            | DXGI_FORMAT_R8G8_UNORM
+            | DXGI_FORMAT_B8G8R8X8_TYPELESS
+            | DXGI_FORMAT_B8G8R8X8_UNORM
+            | DXGI_FORMAT_B8G8R8X8_UNORM_SRGB
+            | DXGI_FORMAT_B5G6R5_UNORM
+    )
+}
+
+/// The texel of the stand-in: gray, with alpha 1 if `opaque`, else 0
+/// (transparent: smoke and other alpha-blended billboards must not draw as
+/// gray quads, MiniVI #420).
 const fn standin_texel(opaque: bool) -> [u8; 4] {
-    [0x80, 0x80, 0x80, if opaque { 0xff } else { 0x80 }]
+    [0x80, 0x80, 0x80, if opaque { 0xff } else { 0x00 }]
 }
 
 fn make_neutral(stand: Stand, opaque: bool) -> Option<ID3D12Resource> {
@@ -1292,8 +1321,13 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
         _ => (0, 0),
     };
     let kinds = neutral_kinds();
-    let integer = kinds && integer_format(crate::resource::pc_format(format));
-    let data = !integer && standin_pictures() && !gray_fits(crate::resource::pc_format(format));
+    let pc_fmt = crate::resource::pc_format(format);
+    let integer = kinds && integer_format(pc_fmt);
+    let data = !integer && standin_pictures() && !gray_fits(pc_fmt);
+    // Alpha-capable formats get the transparent stand-in (0), so smoke and
+    // other billboards vanish rather than drawing gray; a format without an
+    // alpha channel keeps the opaque gray one (MiniVI #420).
+    let opaque = neutral_is_opaque(pc_fmt, standin_opaque());
     let srv = |dimension, anonymous| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
         ViewDimension: dimension,
@@ -1374,7 +1408,7 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
             null_other(view, dimension);
         }
         // The CPU occlusion image: far, not 0 ([`OCCLUSION_SIZE`]).
-        if why == 4 && is_occlusion_image(view, crate::resource::pc_format(format), dimension) {
+        if why == 4 && is_occlusion_image(view, pc_fmt, dimension) {
             let far = if crate::live::OCCLUSION_FAR.get() { far_occlusion().zip(host()) } else { None };
             note_occlusion_null(far.is_some());
             if let Some((texture, host)) = far {
@@ -1394,7 +1428,7 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
         null_for(view, at);
         return None;
     };
-    let (Some(texture), Some(host)) = (neutral_of(stand), host()) else {
+    let (Some(texture), Some(host)) = (neutral_of(stand, opaque), host()) else {
         null_for(view, at);
         return None;
     };

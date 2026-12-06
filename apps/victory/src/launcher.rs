@@ -9,6 +9,7 @@ mod choices;
 mod last_run;
 mod pagefile;
 mod profile_dialog;
+mod support;
 mod window;
 
 use std::collections::BTreeMap;
@@ -747,6 +748,18 @@ fn run_with_progress(
 /// Does `jobs` one after the other, up to the first that fails.
 fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // The adapter the run will use, as the top bar reports it: a card this
+    // build cannot drive is named before anything is built or started, where
+    // the game would otherwise die at its first pipeline with nothing said.
+    if let Some(refused) = support::unsupported(selected_gpu(&c.adapter).as_ref()) {
+        BUSY.store(false, Ordering::Release);
+        let message = refused.message();
+        tracing::warn!("{message}");
+        eprintln!("{message}");
+        window::status(window, &message);
+        window::say(window, &message);
         return;
     }
     CANCELLED.store(false, Ordering::Release);

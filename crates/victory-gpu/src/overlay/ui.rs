@@ -983,6 +983,23 @@ fn shadow_text(painter: &egui::Painter, pos: Pos2, text: &str, font: FontId, col
     painter.text(pos, Align2::LEFT_CENTER, text, font, color)
 }
 
+/// The F3 HUD's build/console/card/CPU footer, in the HUD's dim monospace
+/// style (MiniVI's and sixmoon's panels name what a screenshot was taken
+/// with); a line the build does not know is not drawn.
+fn hud_identity(ui: &mut egui::Ui, stats: &Stats) {
+    for line in crate::host::panel::identity_lines(
+        crate::host::panel::VERSION,
+        crate::host::panel::BUILD,
+        crate::console::current().mode(),
+        &stats.gpu_name,
+        &stats.cpu_name,
+    ) {
+        if !line.is_empty() {
+            ui.label(RichText::new(line).size(10.0).monospace().color(DIM));
+        }
+    }
+}
+
 /// Layout D (default): Frameless — zero box/border/background, sharp left
 /// accent ticks, crisp shadowed monospace telemetry, and unframed amber sparkline.
 fn hud_frameless(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: bool, show_cpu_ram: bool, show_dev: bool) {
@@ -1091,6 +1108,10 @@ fn hud_frameless(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: boo
         if stats.pipelines_making > 0 {
             meter(ui, AMBER, "PSO", format!("{} compiling", stats.pipelines_making), AMBER, String::new(), DIM);
         }
+
+        // What the run is: appended below the numbers, which keep their places.
+        ui.add_space(2.0);
+        hud_identity(ui, stats);
     });
 }
 
@@ -1303,6 +1324,9 @@ fn hud_card(ui: &mut egui::Ui, stats: &Stats, opacity: f32, show_graph: bool, sh
             if stats.pipelines_making > 0 {
                 kv(ui, "Pipelines", format!("{} compiling", stats.pipelines_making), AMBER);
             }
+            // What the run is, under the numbers, which keep their places.
+            hairline(ui);
+            hud_identity(ui, stats);
         })
         .response;
     ui.painter().rect_filled(Rect::from_min_size(resp.rect.min, vec2(3.0, resp.rect.height())), 0.0, ROSE);
