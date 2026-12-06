@@ -256,11 +256,11 @@ Useful `-More` overrides:
 | `VICTORY_OWNED = '9PN4LLBR8RCH'` | Add-ons you own on your console account (comma-separated store ids) get a valid licence: only the ids listed are granted, and every id the game asks about is logged once (`9PN4LLBR8RCH` is the Ultimate Edition Upgrade) |
 
 **Borderless at runtime:** `F12` switches the game's window to borderless fullscreen over
-the monitor it is on, and back to the style and position it had before; the title never
-sees the key. `F11` is the diagnostics build's single-frame recorder, so it is not the
-default. `VICTORY_BORDERLESS_KEY` rebinds the toggle (`f11`, `alt+enter`, `ctrl+f9`,
-`space`, ...; `off` disables it); `-Borderless` still sets the window borderless from the
-start.
+the primary screen (the same style and screen a `-Borderless` launch uses), and back to the
+style and position it had before; the title never sees the key. `F11` is the diagnostics
+build's single-frame recorder, so it is not the default. `VICTORY_BORDERLESS_KEY` rebinds
+the toggle (`f11`, `alt+enter`, `ctrl+f9`, `space`, ...; `off` disables it); `-Borderless`
+still sets the window borderless from the start.
 
 ---
 

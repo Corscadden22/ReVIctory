@@ -239,17 +239,21 @@ fn apply_app_icon(hwnd: HWND) {
 ///
 /// Borderless ([`borderless_window`]): the whole primary screen instead.
 fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
-    if borderless_window(parent, width, height) {
-        // SAFETY: plain queries. The primary screen's top left is (0, 0).
-        let screen = unsafe {
-            (wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN))
-        };
-        if screen.0 > 0 && screen.1 > 0 {
-            tracing::info!(width, height, screen = ?screen, "title window borderless over the primary screen (VICTORY_BORDERLESS)");
-            return (0, 0, screen.0, screen.1);
-        }
+    if borderless_window(parent, width, height)
+        && let Some((width, height)) = primary_screen()
+    {
+        tracing::info!(width, height, "title window borderless over the primary screen (VICTORY_BORDERLESS)");
+        return (0, 0, width, height);
     }
     fit_windowed(parent, x, y, width, height)
+}
+
+/// The primary screen's size, which a borderless window covers from (0, 0)
+/// (the launch path in [`fit`] and the runtime toggle both use it).
+fn primary_screen() -> Option<(i32, i32)> {
+    // SAFETY: plain queries. The primary screen's top left is (0, 0).
+    let screen = unsafe { (wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN)) };
+    (screen.0 > 0 && screen.1 > 0).then_some(screen)
 }
 
 /// Where a windowed window goes: the title's, fitted to the work area and
@@ -721,15 +725,75 @@ extern "system" fn window_proc(
     }
 }
 
-/// The window's frame, which borderless fullscreen drops; the system menu
-/// and the minimize box stay, so the window can still be minimized and
-/// closed from the taskbar.
-const FRAME_BITS: u32 = wm::WS_CAPTION | wm::WS_THICKFRAME | wm::WS_MAXIMIZEBOX;
-
-/// The style of `style` as a borderless popup: no frame, still visible,
-/// clip flags kept.
-fn fullscreen_style(style: u32) -> u32 {
-    (style & !FRAME_BITS) | wm::WS_POPUP | wm::WS_SYSMENU | wm::WS_MINIMIZEBOX | wm::WS_VISIBLE
+/// Borderless fullscreen over the primary screen, or back to the windowed
+/// style and placement, frame edges included. The fullscreen style and
+/// geometry are the ones the launch path gives a `-Borderless` window
+/// ([`popup_styles`], [`primary_screen`]); what the title draws is stretched
+/// to the window by the swap chain, as with any window size.
+fn toggle_borderless(hwnd: HWND) {
+    let mut state = BORDERLESS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((width, height)) = primary_screen() else {
+        return;
+    };
+    // SAFETY: `hwnd` is the title's picture window, on the thread that owns
+    // it; the structures are sized as the calls require.
+    unsafe {
+        let style = wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32;
+        let ex_style = wm::GetWindowLongW(hwnd, wm::GWL_EXSTYLE) as u32;
+        let mut placement: wm::WINDOWPLACEMENT = std::mem::zeroed();
+        placement.length = std::mem::size_of::<wm::WINDOWPLACEMENT>() as u32;
+        if wm::GetWindowPlacement(hwnd, &mut placement) == 0 {
+            return;
+        }
+        let Some(toggle) = state.press(Saved {
+            style,
+            ex_style,
+            placement,
+        }) else {
+            return;
+        };
+        match toggle {
+            Toggle::Fullscreen => {
+                let (full_ex_style, full_style) = popup_styles(ex_style, style);
+                wm::SetWindowLongW(hwnd, wm::GWL_STYLE, full_style as i32);
+                wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, full_ex_style as i32);
+                wm::SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    wm::SWP_NOOWNERZORDER | wm::SWP_FRAMECHANGED,
+                );
+                tracing::info!(
+                    width,
+                    height,
+                    "borderless: fullscreen ({} toggles it back)",
+                    borderless_key().map_or("VICTORY_BORDERLESS_KEY=off".to_owned(), |key| key.to_string())
+                );
+            }
+            Toggle::Windowed(saved) => {
+                wm::SetWindowLongW(hwnd, wm::GWL_STYLE, saved.style as i32);
+                wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, saved.ex_style as i32);
+                wm::SetWindowPlacement(hwnd, &saved.placement);
+                wm::SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    wm::SWP_NOMOVE
+                        | wm::SWP_NOSIZE
+                        | wm::SWP_NOZORDER
+                        | wm::SWP_NOOWNERZORDER
+                        | wm::SWP_FRAMECHANGED,
+                );
+                tracing::info!("borderless: windowed");
+            }
+        }
+    }
 }
 
 /// The window's style and placement before borderless fullscreen.
@@ -776,85 +840,81 @@ fn windowed_start(
     borderless.then(|| Saved::windowed(style, ex_style, place()))
 }
 
+/// Which way the title's picture window is shown, as the runtime toggle sees
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowMode {
+    Windowed,
+    Borderless,
+}
+
+impl WindowMode {
+    /// The mode a toggle asks for.
+    fn other(self) -> Self {
+        match self {
+            Self::Windowed => Self::Borderless,
+            Self::Borderless => Self::Windowed,
+        }
+    }
+}
+
+/// What one press of the toggle key does.
+enum Toggle {
+    /// A windowed window goes borderless over the primary screen.
+    Fullscreen,
+    /// A borderless window goes back to this saved style and place.
+    Windowed(Saved),
+}
+
+/// The runtime borderless state machine: the windowed style and place a
+/// borderless window goes back to (`None` while the window is windowed).
+#[derive(Default)]
+struct ToggleState {
+    saved: Option<Saved>,
+}
+
+impl ToggleState {
+    /// The mode the window is in.
+    fn mode(&self) -> WindowMode {
+        match self.saved {
+            Some(_) => WindowMode::Borderless,
+            None => WindowMode::Windowed,
+        }
+    }
+
+    /// One key press: the window switches to the other mode.
+    fn press(&mut self, windowed: Saved) -> Option<Toggle> {
+        let asked = self.mode().other();
+        self.request(asked, windowed)
+    }
+
+    /// Asks for `asked`. `None` when the window is already in that mode: the
+    /// press is ignored and the saved windowed state is left untouched.
+    fn request(&mut self, asked: WindowMode, windowed: Saved) -> Option<Toggle> {
+        if asked == self.mode() {
+            return None;
+        }
+        match asked {
+            WindowMode::Borderless => {
+                self.saved = Some(windowed);
+                Some(Toggle::Fullscreen)
+            }
+            WindowMode::Windowed => self.saved.take().map(Toggle::Windowed),
+        }
+    }
+}
+
 /// The window's style and place before borderless fullscreen: `None` while
 /// the window is windowed (a toggle makes it fullscreen), `Some` while it is
 /// fullscreen (a toggle goes back). A window made borderless at launch starts
 /// with the windowed style and place it would have had.
-static SAVED: Mutex<Option<Saved>> = Mutex::new(None);
+static BORDERLESS: Mutex<ToggleState> = Mutex::new(ToggleState { saved: None });
 
 /// Records where a picture window starts: windowed (`None`), or borderless
 /// fullscreen with the windowed style and place the first toggle goes back
 /// to (`Some`).
 fn remember_start(saved: Option<Saved>) {
-    *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = saved;
-}
-
-/// Borderless fullscreen over the monitor the window is on, or back to the
-/// windowed style and placement, frame edges included. What the title draws
-/// is stretched to the window by the swap chain, as with any window size.
-fn toggle_borderless(hwnd: HWND) {
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    };
-    let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: `hwnd` is the title's picture window, on the thread that owns
-    // it; the structures are sized as the calls require.
-    unsafe {
-        if let Some(saved) = saved.take() {
-            wm::SetWindowLongW(hwnd, wm::GWL_STYLE, saved.style as i32);
-            wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, saved.ex_style as i32);
-            wm::SetWindowPlacement(hwnd, &saved.placement);
-            wm::SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                wm::SWP_NOMOVE
-                    | wm::SWP_NOSIZE
-                    | wm::SWP_NOZORDER
-                    | wm::SWP_NOOWNERZORDER
-                    | wm::SWP_FRAMECHANGED,
-            );
-            tracing::info!("borderless: windowed");
-            return;
-        }
-        let style = wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32;
-        let ex_style = wm::GetWindowLongW(hwnd, wm::GWL_EXSTYLE) as u32;
-        let mut placement: wm::WINDOWPLACEMENT = std::mem::zeroed();
-        placement.length = std::mem::size_of::<wm::WINDOWPLACEMENT>() as u32;
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if wm::GetWindowPlacement(hwnd, &mut placement) == 0 || GetMonitorInfoW(monitor, &mut info) == 0
-        {
-            return;
-        }
-        wm::SetWindowLongW(hwnd, wm::GWL_STYLE, fullscreen_style(style) as i32);
-        wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, popup_ex_style(ex_style) as i32);
-        let monitor = info.rcMonitor;
-        wm::SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            monitor.left,
-            monitor.top,
-            monitor.right - monitor.left,
-            monitor.bottom - monitor.top,
-            wm::SWP_NOOWNERZORDER | wm::SWP_FRAMECHANGED,
-        );
-        *saved = Some(Saved {
-            style,
-            ex_style,
-            placement,
-        });
-        tracing::info!(
-            width = monitor.right - monitor.left,
-            height = monitor.bottom - monitor.top,
-            "borderless: fullscreen ({} toggles it back)",
-            borderless_key().map_or("VICTORY_BORDERLESS_KEY=off".to_owned(), |key| key.to_string())
-        );
-    }
+    *BORDERLESS.lock().unwrap_or_else(|e| e.into_inner()) = ToggleState { saved };
 }
 
 /// Handles F7 quick-toggle and forwards mouse/keyboard input to the embedded
@@ -1520,23 +1580,6 @@ mod tests {
     }
 
     #[test]
-    fn borderless_fullscreen_drops_the_frame() {
-        let overlapped = wm::WS_OVERLAPPEDWINDOW | wm::WS_VISIBLE | wm::WS_CLIPCHILDREN;
-        let full = fullscreen_style(overlapped);
-        assert_ne!(full & wm::WS_POPUP, 0);
-        assert_eq!(full & FRAME_BITS, 0);
-        for kept in [wm::WS_SYSMENU, wm::WS_MINIMIZEBOX, wm::WS_VISIBLE, wm::WS_CLIPCHILDREN] {
-            assert_ne!(full & kept, 0, "{kept:#x} kept");
-        }
-        // Already borderless: nothing more changes.
-        assert_eq!(fullscreen_style(full), full);
-        // A plain style becomes a visible popup without a frame.
-        let popup = fullscreen_style(0);
-        assert_eq!(popup & wm::WS_POPUP, wm::WS_POPUP);
-        assert_ne!(popup & wm::WS_VISIBLE, 0);
-    }
-
-    #[test]
     fn only_picture_windows_get_the_borderless_toggle() {
         let null = std::ptr::null_mut();
         let picture = CreateWindowExW(
@@ -1680,5 +1723,77 @@ mod tests {
             wm::SetPropW(picture, TITLE_PROC, title);
             wm::DestroyWindow(picture);
         }
+    }
+
+    /// A windowed window goes borderless, and the press that goes back
+    /// restores the windowed style and place it had before, not the
+    /// fullscreen ones it has now.
+    #[test]
+    fn the_borderless_toggle_switches_both_ways() {
+        let windowed_style = wm::WS_OVERLAPPEDWINDOW | wm::WS_VISIBLE;
+        let mut state = ToggleState::default();
+        assert_eq!(state.mode(), WindowMode::Windowed);
+        let Some(Toggle::Fullscreen) = state.press(Saved::windowed(
+            windowed_style,
+            wm::WS_EX_WINDOWEDGE,
+            (10, 20, 1280, 720),
+        )) else {
+            panic!("a windowed window goes borderless");
+        };
+        assert_eq!(state.mode(), WindowMode::Borderless);
+        let Some(Toggle::Windowed(saved)) = state.press(Saved::windowed(
+            wm::WS_POPUP | wm::WS_VISIBLE,
+            0,
+            (0, 0, 1920, 1080),
+        )) else {
+            panic!("a borderless window goes back windowed");
+        };
+        assert_eq!(saved.style, windowed_style);
+        assert_eq!(saved.ex_style, wm::WS_EX_WINDOWEDGE);
+        let rect = saved.placement.rcNormalPosition;
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (10, 20, 1290, 740));
+        assert_eq!(state.mode(), WindowMode::Windowed, "back where it started");
+        // And a later press starts over from the windowed state.
+        assert!(matches!(
+            state.press(Saved::windowed(windowed_style, 0, (1, 2, 1280, 720))),
+            Some(Toggle::Fullscreen)
+        ));
+    }
+
+    /// A window made borderless at launch starts borderless: its first press
+    /// goes back to the windowed style and place remembered at creation.
+    #[test]
+    fn a_borderless_launch_toggles_to_windowed_first() {
+        let mut state = ToggleState {
+            saved: Some(Saved::windowed(wm::WS_OVERLAPPEDWINDOW, wm::WS_EX_WINDOWEDGE, (10, 20, 1280, 720))),
+        };
+        assert_eq!(state.mode(), WindowMode::Borderless);
+        let Some(Toggle::Windowed(saved)) = state.press(Saved::windowed(0, 0, (0, 0, 0, 0))) else {
+            panic!("a borderless launch goes windowed first");
+        };
+        assert_eq!(saved.placement.rcNormalPosition.top, 20);
+        assert_eq!(state.mode(), WindowMode::Windowed);
+    }
+
+    /// A press asking for the mode the window is already in is ignored, and
+    /// leaves the saved windowed state alone (so it cannot be overwritten).
+    #[test]
+    fn a_toggle_to_the_current_mode_is_ignored() {
+        let mut windowed = ToggleState::default();
+        assert!(windowed
+            .request(WindowMode::Windowed, Saved::windowed(0, 0, (0, 0, 1, 1)))
+            .is_none());
+        assert_eq!(windowed.mode(), WindowMode::Windowed);
+        assert!(windowed.saved.is_none(), "the ignored press saved nothing");
+
+        let mut borderless = ToggleState {
+            saved: Some(Saved::windowed(wm::WS_OVERLAPPEDWINDOW, 0, (5, 6, 7, 8))),
+        };
+        assert!(borderless
+            .request(WindowMode::Borderless, Saved::windowed(0, 0, (0, 0, 1, 1)))
+            .is_none());
+        assert_eq!(borderless.mode(), WindowMode::Borderless);
+        let saved = borderless.saved.as_ref().expect("still the launch's state");
+        assert_eq!(saved.placement.rcNormalPosition.left, 5);
     }
 }
