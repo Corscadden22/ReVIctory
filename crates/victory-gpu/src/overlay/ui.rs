@@ -6466,6 +6466,18 @@ fn dev_tab(
                     actions.push(Action::Record);
                     state.note = Some(("Frame capture queued.".to_owned(), stats.now));
                 }
+                if chip_button(ui, "Test Achievement", false, true).clicked() {
+                    crate::achieve::trigger_preview(None);
+                    state.note = Some(("Achievement popup preview triggered.".to_owned(), stats.now));
+                }
+                if chip_button(ui, "Test Xbox Popup", false, true).clicked() {
+                    crate::achieve::trigger_preview(Some(crate::achieve::ToastStyle::Xbox));
+                    state.note = Some(("Xbox achievement popup preview triggered.".to_owned(), stats.now));
+                }
+                if chip_button(ui, "Test PS5 Popup", false, true).clicked() {
+                    crate::achieve::trigger_preview(Some(crate::achieve::ToastStyle::Ps5));
+                    state.note = Some(("PS5 trophy popup preview triggered.".to_owned(), stats.now));
+                }
             });
             if let Some((text, at)) = &state.note
                 && stats.now - at < 4.5
