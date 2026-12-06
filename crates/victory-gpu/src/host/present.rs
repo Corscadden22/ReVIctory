@@ -825,7 +825,7 @@ impl Host {
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
             #[cfg(feature = "diagnostics")]
-            let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+            let (save, read_now) = crate::capture::present_plan(frame);
             #[cfg(not(feature = "diagnostics"))]
             let read_now = false;
             let slot = if late_free_present() && !read_now {
@@ -959,7 +959,7 @@ impl Host {
                 }
             }
             #[cfg(feature = "diagnostics")]
-            let capture = crate::capture::wanted(frame)
+            let capture = save
                 .then(|| {
                     if composed {
                         list.ResourceBarrier(&[transition(
@@ -1116,9 +1116,7 @@ impl Host {
             #[cfg(not(feature = "diagnostics"))]
             let _ = flown;
             #[cfg(feature = "diagnostics")]
-            if let Some((buffer, footprint)) = capture {
-                crate::capture::save_read_back(frame, &buffer, &footprint);
-            }
+            crate::capture::complete(frame, capture);
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
