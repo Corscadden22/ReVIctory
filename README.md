@@ -247,7 +247,7 @@ Useful `-More` overrides:
 | `VICTORY_TINT_LOOP_FIX = '0'` | Disable the tint-lookup fix for the house-repairs freeze (on by default for the retail title build) |
 | `VICTORY_KEEP_GAME_TAA = '1'` | Keep the title's own TAA when DLSS/FSR is active. Off by default: while an upscaler answers, the title's TAA is forced to 0 (no TAA, no jitter; the upscaler filters temporally), unless a `taa` level is set in the Graphics tab or by `VICTORY_TITLE_QUALITY` |
 | `VICTORY_HEAP_FIRST_LANE = '0'` | Turn off the AMD workaround that reads a heap index as one value for the wave (on by default on AMD; RDNA 2 loses the device without it) |
-| `VICTORY_KBM_GTA = '1'` | PC keyboard + mouse controls on the stand-in pad (`F2`/`` ` `` toggles mouse look; `VICTORY_MOUSE_SENS`, `VICTORY_MOUSE_INVERT_Y`) |
+| `VICTORY_KBM_GTA = '1'` | PC keyboard + mouse controls on the stand-in pad (`F2`/`` ` `` toggles mouse look; `VICTORY_MOUSE_SENS`, `VICTORY_MOUSE_INVERT_Y`); the keys are in `%LOCALAPPDATA%\revictory\bindings.txt` and the F1 menu's **Keyboard & Mouse** page rebinds them |
 | `VICTORY_MOUSE_RAW = '0'` | Force the cursor-based mouse look for `VICTORY_KBM_GTA` (Raw Input is the default and removes pointer acceleration; a failed or silent sink falls back to the cursor automatically) |
 | `VICTORY_MOUSE_CAMERA = 'direct'` | Native 1:1 mouse camera (`'native'` / `'1'` too): the mouse turns the look camera directly, no stick, dead zone or smoothing; requires `VICTORY_KBM_GTA = '1'`, and the weapon wheel, pause menu and map keep the mouse on the stick |
 | `VICTORY_MOUSE_CAMERA_SENS = '0.0015'` | Radians per mouse count for `VICTORY_MOUSE_CAMERA` (default `0.0015`, clamped to `0.00005`–`0.05`) |
@@ -306,10 +306,41 @@ Hooks byte-check the title before patching and stay off if a build does not matc
 | **Game Settings** | Upscaling (**Native AA** → **Ultra Performance**) & frame generation, **Vignette** and **Depth of Field** toggles, and the title's own quality knobs (Apply / Force apply / Revert / Restore all) |
 | **Lighting** | No-RT indirect light stand-in, crease shading, and indoor reflections (`F6`/`F7` adjust light, `F8` toggles crease shading, `F9` resets) |
 | **Runtime** | Live frame cap (30 / 40 / 60 / Uncapped), texture, pipeline, and overlay switches, plus active `VICTORY_*` variables |
+| **Keyboard & Mouse** | Every action of the PC keyboard and mouse layer with its keys; click an action, press a key or mouse button, and it is saved and used at once |
 | **Tools** | In-game **Save Account Picker**, log counters / VRAM breakdown dump, pipeline library save, and `VICTORY_RECORD` frame capture trigger |
 | **Cheats** | Opt-in story-mode tools (enable under *Runtime → Overlay & Interface* or `VICTORY_CHEATS=1`), byte-checked before calling |
 
 Settings persist in `%LOCALAPPDATA%\revictory\overlay.txt`.
+
+### Keyboard & mouse bindings
+
+With `VICTORY_KBM_GTA=1` the keyboard and mouse drive the stand-in gamepad through
+`%LOCALAPPDATA%\revictory\bindings.txt` (written with the built-in GTA V keys on the first
+run; `#` starts a comment):
+
+```ini
+# one action per line: `action = key, key`; the first key is the one prompts show
+forward = W
+sprint = Shift, Enter
+jump = Space, X
+enter_vehicle = F
+camera = V
+shoot = Mouse1
+```
+
+The actions are the game's own: `forward`, `back`, `left`, `right`, `look_up`, `look_down`,
+`look_left`, `look_right`, `camera` (first and third person), `look_behind`, `sprint`,
+`jump`, `crouch`, `enter_vehicle`, `interact`, `reload`, `cover`, `weapon_wheel`, `phone`,
+`character_wheel`, `throw`, `pause`, `aim` and `shoot`. Keys are `A`-`Z`, `0`-`9`,
+`Mouse1`-`Mouse5`, `Backspace`, `Tab`, `Enter`, `Shift`, `Ctrl`, `Alt`, `Esc`, `Space`,
+the arrows, or a Windows virtual-key code such as `0x70`. A missing file is the built-in
+table, an action a file leaves out keeps its built-in key, and a line that does not read is
+logged once and skipped without stopping the run.
+
+The **F1 → Keyboard & Mouse** page lists every action; click it, press the key or mouse
+button, and the file is written and the new key used at once (also for keyboard driving).
+The title's key-cap prompts (`VICTORY_PROMPTS=keyboard`) show the file's first key for each
+action from the next start.
 
 ---
 

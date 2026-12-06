@@ -377,6 +377,10 @@ pub fn run(
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if execute {
         use crate::prompts::{CodeOffset, HookOffsets, PointerOffset, Style};
+        // The player's keyboard and mouse bindings (`bindings.txt`), read once
+        // before the title runs: the emulated gamepad and the key-cap prompts
+        // both show and use these.
+        victory_core::bindings::install(victory_core::bindings::load());
         let style = match std::env::var("VICTORY_PROMPTS") {
             Ok(style) if style.eq_ignore_ascii_case("playstation") => Some(Style::PlayStation),
             Ok(style) if style.eq_ignore_ascii_case("keyboard") => Some(Style::KeyCaps),
@@ -386,40 +390,10 @@ pub fn run(
         const SUPPORTED: &str =
             "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
         if let Some(style) = style {
-            if style == Style::KeyCaps
-                && std::env::var("VICTORY_KBM_GTA").is_ok_and(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on"
-                    )
-                })
-            {
-                use victory_core::pad::{
-                    PadControl as C, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-                    VK_TAB, VK_UP,
-                };
-                crate::prompts::use_bound_keys(vec![
-                    (C::Menu, vec![VK_ESCAPE, b'P']),
-                    (C::View, vec![b'V']),
-                    (C::A, vec![0xA0, VK_RETURN]), // Shift / Enter
-                    (C::B, vec![b'R', VK_BACK]),
-                    (C::X, vec![0x20, b'X']), // Space / X
-                    (C::Y, vec![b'F']),
-                    (C::Up, vec![VK_UP, b'M']),
-                    (C::Down, vec![VK_DOWN, b'Z']),
-                    (C::Left, vec![VK_LEFT, b'G']),
-                    (C::Right, vec![b'E', VK_RIGHT]),
-                    (C::LeftShoulder, vec![VK_TAB]),
-                    (C::RightShoulder, vec![b'Q']),
-                    (C::LeftStick, vec![0xA2]),  // Ctrl
-                    (C::RightStick, vec![b'C', 0x04]), // C / MMB
-                    (C::LeftTrigger, vec![0x02]),  // RMB
-                    (C::RightTrigger, vec![0x01]), // LMB
-                    (C::LeftStickUp, vec![b'W']),
-                    (C::LeftStickDown, vec![b'S']),
-                    (C::LeftStickLeft, vec![b'A']),
-                    (C::LeftStickRight, vec![b'D']),
-                ]);
+            if style == Style::KeyCaps && victory_core::bindings::enabled() {
+                // The keys the player bound each control to, so the prompts
+                // show the keyboard, mouse and pad they actually use.
+                crate::prompts::use_bound_keys(victory_core::bindings::snapshot().prompt_keys());
             }
             if hash.as_str() == SUPPORTED {
                 let offsets = HookOffsets {
