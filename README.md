@@ -262,6 +262,7 @@ Useful `-More` overrides:
 | `VICTORY_HDR10 = '1'` | Opt-in **HDR10 output** on a Windows HDR display: a 10-bit `R10G10B10A2` swap chain with the PQ / BT.2020 color space, and the title told the display's HDR luminance so it renders HDR. Only when Windows HDR is on; on an SDR display (or with it unset, the default) presentation is SDR and unchanged. `'auto'` is accepted and means the same display check. `VICTORY_HDR_PAPER_WHITE` (80–500 nits, default 150) is where the SDR interface's white sits on the HDR output; `VICTORY_HDR_MAX_NITS` overrides the display's peak |
 | `VICTORY_EXPOSURE = '0.5'` | Live brightness offset of the finished picture in EV (-2.0 to +2.0; `'0'`/`'off'` = no change). Also the Post-Processing **Exposure (EV)** slider in the F1 menu, remembered across runs. Works on SDR and HDR10 output |
 | `VICTORY_HOST_FLOAT = '1'` | NVIDIA only, off by default: write the console's float max/min, legacy product and med3 as the card's own forms (as AMD hosts already get), with `16` making the legacy product's zero sign exact. `1` = every form; any other number (decimal or `0x` hex) selects bits: `1` max/min, `2` legacy product, `4` med3, `16` exact legacy zero sign (with `2`); never the host's Frc. Changes every translation, so the shader cache is rebuilt. From longroad's `LONGROAD_HOST_FLOAT` |
+| `VICTORY_ACHIEVEMENTS = '0'` / `VICTORY_ACHIEVEMENT_SOUND = '0'` | Turn off the achievements kept on this PC (card, chime, tab) / keep them but silent (`VICTORY_ACHIEVEMENTS_DIR` moves the file) |
 
 ---
 
@@ -361,6 +362,15 @@ Hooks byte-check the title before patching and stay off if a build does not matc
 | **Cheats** | Opt-in story-mode tools (enable under *Runtime → Overlay & Interface* or `VICTORY_CHEATS=1`), byte-checked before calling |
 
 Settings persist in `%LOCALAPPDATA%\revictory\overlay.txt`.
+
+**Achievements are kept on this PC.** When the title reports one reached — its
+`achievements.xboxlive.com` update, whose token this layer answers offline — ReVIctory stores
+it in `%LOCALAPPDATA%\revictory\achievements.txt`, shows a card with a chime at that moment,
+and lists it under the F1 menu's **Achievements** tab. Nothing goes to any service and no
+achievement list ships with ReVIctory: the names, points and descriptions come from your own
+`achievements-list.txt` beside that file when you put one there (`<id>\t<points>\t<flags>\t<name>\t<about>` per line;
+the `sixmoon` layer's seven-field file is read too). `VICTORY_ACHIEVEMENTS=0` turns it off,
+and `VICTORY_ACHIEVEMENT_SOUND=0` keeps it silent.
 
 ---
 
