@@ -4,6 +4,7 @@
 //! each of these is this same executable with the arguments
 //! `scripts/play.ps1` gives it.
 
+mod achievements;
 mod agility;
 mod choices;
 mod last_run;
@@ -813,6 +814,13 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     let here = here();
     let log_path = home.join("logs").join("launcher-output.txt");
     if job == Job::Play {
+        // First-play action: cache official achievement names & icons into
+        // `%LOCALAPPDATA%\revictory` once before hiding the launcher (non-fatal
+        // when offline; instant no-op on every subsequent launch).
+        achievements::sync_if_needed(&home, &log_path, window);
+        if CANCELLED.load(Ordering::Acquire) {
+            return Ok(CANCELLED_CODE);
+        }
         window::hide(window);
         // A run asked to start again is a new run: a new stamp (its own play
         // log) and the settings the game's menu saved meanwhile (`overlay.txt`)

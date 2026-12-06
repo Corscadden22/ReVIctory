@@ -276,6 +276,227 @@ fn lock() -> std::sync::MutexGuard<'static, State> {
 
 const LIST_FILE: &str = "achievements-list.txt";
 const EARNED_FILE: &str = "achievements.txt";
+const ICONS_DIR: &str = "achievement-icons";
+
+/// Finds the cached PNG icon for achievement `id` in the achievements directory
+/// (`%LOCALAPPDATA%\revictory\achievement-icons\<id>.png`), beside the running
+/// executable, or in the current working directory.
+pub(crate) fn icon_path(id: u32) -> Option<PathBuf> {
+    let file = format!("{id}.png");
+    let mut candidates = Vec::new();
+    if let Some(h) = home() {
+        candidates.push(h.join(ICONS_DIR).join(&file));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join(ICONS_DIR).join(&file));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join(ICONS_DIR).join(&file));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Loads and decodes the cached PNG icon for achievement `id` as packed RGBA8.
+pub(crate) fn load_icon_rgba(id: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let path = icon_path(id)?;
+    let bytes = std::fs::read(&path).ok()?;
+    decode_png_rgba(&bytes)
+}
+
+/// Decodes a standard 8-bit non-interlaced PNG (grayscale, RGB, indexed palette,
+/// grayscale+alpha, or RGBA) into tightly packed RGBA8 pixels using `zlib-rs`.
+pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 33 || &bytes[..8] != SIG {
+        return None;
+    }
+
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut color_type = 0u8;
+    let mut have_ihdr = false;
+    let mut palette: Vec<[u8; 3]> = Vec::new();
+    let mut trns: Vec<u8> = Vec::new();
+    let mut idat = Vec::new();
+
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len)?;
+        let next = data_end.checked_add(4)?;
+        if next > bytes.len() {
+            return None;
+        }
+        let chunk = &bytes[data_start..data_end];
+        match kind {
+            b"IHDR" => {
+                if chunk.len() != 13 {
+                    return None;
+                }
+                width = u32::from_be_bytes(chunk[0..4].try_into().ok()?);
+                height = u32::from_be_bytes(chunk[4..8].try_into().ok()?);
+                let bit_depth = chunk[8];
+                color_type = chunk[9];
+                let compression = chunk[10];
+                let filter = chunk[11];
+                let interlace = chunk[12];
+                if width == 0
+                    || height == 0
+                    || width > 2048
+                    || height > 2048
+                    || bit_depth != 8
+                    || compression != 0
+                    || filter != 0
+                    || interlace != 0
+                {
+                    return None;
+                }
+                have_ihdr = true;
+            }
+            b"PLTE" => {
+                if !chunk.len().is_multiple_of(3) {
+                    return None;
+                }
+                palette = chunk.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+            }
+            b"tRNS" => trns = chunk.to_vec(),
+            b"IDAT" => idat.extend_from_slice(chunk),
+            b"IEND" => break,
+            _ => {}
+        }
+        pos = next;
+    }
+
+    if !have_ihdr || idat.is_empty() {
+        return None;
+    }
+
+    let bpp: usize = match color_type {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    let w = width as usize;
+    let h = height as usize;
+    let stride = w.checked_mul(bpp)?;
+    let raw_len = (stride + 1).checked_mul(h)?;
+
+    let mut inflate = zlib_rs::Inflate::new(true, 15);
+    let mut raw = vec![0u8; raw_len];
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    loop {
+        let status = inflate
+            .decompress(&idat[in_pos..], &mut raw[out_pos..], zlib_rs::InflateFlush::NoFlush)
+            .ok()?;
+        let next_in = inflate.total_in() as usize;
+        let next_out = inflate.total_out() as usize;
+        match status {
+            zlib_rs::Status::StreamEnd => {
+                if next_out != raw_len {
+                    return None;
+                }
+                break;
+            }
+            zlib_rs::Status::Ok if next_in != in_pos || next_out != out_pos => {
+                in_pos = next_in;
+                out_pos = next_out;
+            }
+            _ => return None,
+        }
+    }
+
+    let paeth = |a: u8, b: u8, c: u8| -> u8 {
+        let (a, b, c) = (i32::from(a), i32::from(b), i32::from(c));
+        let p = a + b - c;
+        let pa = (p - a).abs();
+        let pb = (p - b).abs();
+        let pc = (p - c).abs();
+        if pa <= pb && pa <= pc {
+            a as u8
+        } else if pb <= pc {
+            b as u8
+        } else {
+            c as u8
+        }
+    };
+
+    let mut prev = vec![0u8; stride];
+    let mut cur = vec![0u8; stride];
+    let mut rgba = Vec::with_capacity(w * h * 4);
+
+    for row in 0..h {
+        let base = row * (stride + 1);
+        let filter_type = raw[base];
+        let src = &raw[base + 1..base + 1 + stride];
+        match filter_type {
+            0 => cur.copy_from_slice(src),
+            1 => {
+                for i in 0..stride {
+                    let left = if i >= bpp { cur[i - bpp] } else { 0 };
+                    cur[i] = src[i].wrapping_add(left);
+                }
+            }
+            2 => {
+                for i in 0..stride {
+                    cur[i] = src[i].wrapping_add(prev[i]);
+                }
+            }
+            3 => {
+                for i in 0..stride {
+                    let left = if i >= bpp { u16::from(cur[i - bpp]) } else { 0 };
+                    let up = u16::from(prev[i]);
+                    cur[i] = src[i].wrapping_add(((left + up) >> 1) as u8);
+                }
+            }
+            4 => {
+                for i in 0..stride {
+                    let left = if i >= bpp { cur[i - bpp] } else { 0 };
+                    let up = prev[i];
+                    let up_left = if i >= bpp { prev[i - bpp] } else { 0 };
+                    cur[i] = src[i].wrapping_add(paeth(left, up, up_left));
+                }
+            }
+            _ => return None,
+        }
+
+        match color_type {
+            0 => {
+                for &g in &cur {
+                    rgba.extend_from_slice(&[g, g, g, 255]);
+                }
+            }
+            2 => {
+                for px in cur.chunks_exact(3) {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+            3 => {
+                for &idx in &cur {
+                    let rgb = *palette.get(idx as usize)?;
+                    let a = trns.get(idx as usize).copied().unwrap_or(255);
+                    rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
+                }
+            }
+            4 => {
+                for px in cur.chunks_exact(2) {
+                    rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+                }
+            }
+            6 => rgba.extend_from_slice(&cur),
+            _ => return None,
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+
+    Some((width, height, rgba))
+}
 
 /// Whether achievements are kept at all (`VICTORY_ACHIEVEMENTS`, on unless
 /// `0`), said once in the log when they are.
@@ -698,22 +919,27 @@ impl State {
 
     /// Queues or immediately displays a test preview toast without modifying `earned`.
     fn queue_preview(&mut self, style: ResolvedStyle) {
-        let entry = match style {
-            ResolvedStyle::Xbox => Entry {
-                id: 0,
-                points: 20,
-                name: "Sound the Alarm!".to_owned(),
-                about: "Sample Xbox achievement notification preview.".to_owned(),
-                platinum: false,
-            },
-            ResolvedStyle::Ps5 => Entry {
-                id: 0,
-                points: 15,
-                name: "1 down, lots more to go!".to_owned(),
-                about: "Sample PS5 trophy notification preview.".to_owned(),
-                platinum: false,
-            },
-        };
+        let entry = self
+            .list
+            .iter()
+            .find(|e| !e.name.is_empty() && !e.platinum)
+            .cloned()
+            .unwrap_or_else(|| match style {
+                ResolvedStyle::Xbox => Entry {
+                    id: 0,
+                    points: 20,
+                    name: "Sound the Alarm!".to_owned(),
+                    about: "Sample Xbox achievement notification preview.".to_owned(),
+                    platinum: false,
+                },
+                ResolvedStyle::Ps5 => Entry {
+                    id: 0,
+                    points: 15,
+                    name: "1 down, lots more to go!".to_owned(),
+                    about: "Sample PS5 trophy notification preview.".to_owned(),
+                    platinum: false,
+                },
+            });
         let toast = Toast {
             entry,
             style,
@@ -1391,5 +1617,49 @@ mod tests {
         assert!(active.toast.preview);
         assert_eq!(active.toast.style, ResolvedStyle::Ps5);
         assert!(active.duration >= 5.0);
+    }
+
+    #[test]
+    fn decodes_filtered_rgb_png_to_rgba() {
+        // 2x2 RGB PNG:
+        // Row 0 (filter=0 None): (10, 20, 30), (40, 50, 60)
+        // Row 1 (filter=1 Sub):  (100, 110, 120), (150, 170, 190) -> stored as (100,110,120), (50,60,70)
+        let raw = [
+            0u8, 10, 20, 30, 40, 50, 60,
+            1u8, 100, 110, 120, 50, 60, 70,
+        ];
+        let mut def = zlib_rs::Deflate::new(6, true, 15);
+        let mut idat = vec![0u8; 128];
+        let status = def.compress(&raw, &mut idat, zlib_rs::DeflateFlush::Finish).unwrap();
+        assert_eq!(status, zlib_rs::Status::StreamEnd);
+        idat.truncate(def.total_out() as usize);
+
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let push_chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&0u32.to_be_bytes()); // CRC unused by decoder
+        };
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&2u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&2u32.to_be_bytes());
+        ihdr[8] = 8; // bit depth
+        ihdr[9] = 2; // RGB
+        push_chunk(&mut png, b"IHDR", &ihdr);
+        push_chunk(&mut png, b"IDAT", &idat);
+        push_chunk(&mut png, b"IEND", &[]);
+
+        let (w, h, rgba) = decode_png_rgba(&png).expect("valid PNG should decode");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(
+            rgba,
+            vec![
+                10, 20, 30, 255, 40, 50, 60, 255,
+                100, 110, 120, 255, 150, 170, 190, 255,
+            ]
+        );
+        assert!(decode_png_rgba(b"not a png").is_none());
     }
 }

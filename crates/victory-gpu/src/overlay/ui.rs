@@ -2236,6 +2236,62 @@ fn draw_xbox_toast(ctx: &egui::Context, entry: &crate::achieve::Entry, elapsed: 
     }
 }
 
+/// Per-context cache of decoded achievement icon textures (`None` caches misses
+/// so uncached IDs are not re-probed from disk every frame).
+#[derive(Clone, Default)]
+struct AchievementIconCache(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, Option<egui::TextureHandle>>>>,
+);
+
+fn achievement_icon_cache(ctx: &egui::Context) -> AchievementIconCache {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<AchievementIconCache>(egui::Id::new("victory_achieve_icons")).clone()
+    })
+}
+
+fn achievement_icon_texture(ctx: &egui::Context, id: u32) -> Option<egui::TextureHandle> {
+    if id == 0 {
+        return None;
+    }
+    let cache = achievement_icon_cache(ctx);
+    if let Ok(map) = cache.0.lock()
+        && let Some(entry) = map.get(&id)
+    {
+        return entry.clone();
+    }
+    let loaded = crate::achieve::load_icon_rgba(id).map(|(w, h, rgba)| {
+        let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        ctx.load_texture(format!("victory_achieve_icon_{id}"), image, egui::TextureOptions::LINEAR)
+    });
+    if let Ok(mut map) = cache.0.lock() {
+        map.insert(id, loaded.clone());
+    }
+    loaded
+}
+
+fn clear_achievement_icon_cache(ctx: &egui::Context) {
+    let cache = achievement_icon_cache(ctx);
+    if let Ok(mut map) = cache.0.lock() {
+        map.clear();
+    }
+}
+
+/// Center-cropped square UV rectangle for a texture (maps 16:9 achievement
+/// banners cleanly into the PS5 popup's 1:1 trophy tile without distortion).
+fn center_square_uv(size: [usize; 2]) -> Rect {
+    let (w, h) = (size[0] as f32, size[1] as f32);
+    if w <= 0.0 || h <= 0.0 || (w - h).abs() < 1.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    if w > h {
+        let pad = (1.0 - h / w) * 0.5;
+        Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
+    } else {
+        let pad = (1.0 - w / h) * 0.5;
+        Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
+    }
+}
+
 /// Animated PlayStation 5 style trophy popup (top-right dark frosted slide-in card).
 fn draw_ps5_toast(ctx: &egui::Context, entry: &crate::achieve::Entry, elapsed: f32, duration: f32) {
     let screen = ctx.content_rect();
@@ -2295,12 +2351,20 @@ fn draw_ps5_toast(ctx: &egui::Context, entry: &crate::achieve::Entry, elapsed: f
     // Crisp hairline border + subtle top-edge light catch.
     p.rect_stroke(card, corner, Stroke::new(1.0_f32, rgba_f(255, 255, 255, 0.14 * alpha)), StrokeKind::Inside);
 
-    // Left framed trophy tile (46x46 rounded square).
+    // Left framed trophy tile (46x46 rounded square): real cached artwork when
+    // available, falling back cleanly to our vector trophy crest.
     let tile = Rect::from_min_size(pos2(card.left() + 14.0, card.center().y - 23.0), vec2(46.0, 46.0));
     p.rect_filled(tile, 7.0, rgba_f(14, 18, 28, 0.98 * alpha));
-    p.circle_filled(tile.center(), 18.0, rgba_f(tr, tg, tb, 0.16 * alpha));
-    p.rect_stroke(tile, 7.0, Stroke::new(1.2_f32, rgba_f(tr, tg, tb, 0.58 * alpha)), StrokeKind::Inside);
-    paint_trophy_cup(&p, tile.center(), 24.0, rgba_f(tr, tg, tb, 0.96 * alpha));
+    if let Some(tex) = achievement_icon_texture(ctx, entry.id) {
+        let inner = tile.shrink(2.0);
+        let uv = center_square_uv(tex.size());
+        p.image(tex.id(), inner, uv, Color32::from_white_alpha((alpha * 255.0).round() as u8));
+        p.rect_stroke(tile, 7.0, Stroke::new(1.2_f32, rgba_f(tr, tg, tb, 0.65 * alpha)), StrokeKind::Inside);
+    } else {
+        p.circle_filled(tile.center(), 18.0, rgba_f(tr, tg, tb, 0.16 * alpha));
+        p.rect_stroke(tile, 7.0, Stroke::new(1.2_f32, rgba_f(tr, tg, tb, 0.58 * alpha)), StrokeKind::Inside);
+        paint_trophy_cup(&p, tile.center(), 24.0, rgba_f(tr, tg, tb, 0.96 * alpha));
+    }
 
     // Text block clipped inside card.
     let text_x = tile.right() + 14.0;
@@ -3178,6 +3242,7 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
             ui.horizontal(|ui| {
                 if chip_button(ui, "Reload list", false, true).clicked() {
                     let n = crate::achieve::reload_list();
+                    clear_achievement_icon_cache(ui.ctx());
                     let now = ui.ctx().input(|i| i.time) as f32;
                     let msg = if n > 0 {
                         format!("Achievements list loaded ({n} entries)")
@@ -3260,6 +3325,11 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
         return;
     }
     section_label(ui, "The List");
+    // Probe once via the in-memory texture cache so scrolling 55 rows does zero
+    // per-frame filesystem stats while keeping thumbnail columns cleanly aligned.
+    let show_thumbs = list
+        .first()
+        .is_some_and(|(e, _)| achievement_icon_texture(ui.ctx(), e.id).is_some());
     for (entry, at) in &list {
         let key = format!("achievements.{}", entry.id);
         let label = format!("{}  {}", if at.is_some() { "★" } else { "☆" }, entry.name);
@@ -3276,7 +3346,24 @@ fn achievements_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut In
             points.as_deref().map(|p| (p, ROSE_SOFT, ROSE)),
             false,
             |ui| {
-                ui.label(RichText::new(&date).size(10.0).monospace().color(if earned { ROSE_TEXT } else { FAINT }));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new(&date).size(10.0).monospace().color(if earned { ROSE_TEXT } else { FAINT }));
+                    if show_thumbs {
+                        let (thumb, _) = ui.allocate_exact_size(vec2(56.0, 32.0), Sense::hover());
+                        if ui.is_rect_visible(thumb) {
+                            let p = ui.painter();
+                            p.rect_filled(thumb, 3.0, GLASS_WELL);
+                            if let Some(tex) = achievement_icon_texture(ui.ctx(), entry.id) {
+                                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                                let tint = if earned { Color32::WHITE } else { rgba_f(165, 170, 185, 0.55) };
+                                p.image(tex.id(), thumb.shrink(1.0), uv, tint);
+                            }
+                            let border = if earned { ROSE_BORDER } else { BORDER_SUBTLE };
+                            p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+                        }
+                    }
+                });
             },
         );
         if active {
