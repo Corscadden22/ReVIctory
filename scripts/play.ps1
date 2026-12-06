@@ -335,7 +335,9 @@ if ($Nvidia) {
     $settings.VICTORY_RIPE_BLOCKS = '0'; $settings.VICTORY_SYNC_FINE = '1'
     $settings.VICTORY_WC_NO_BACK = '1'; $settings.VICTORY_WC_NO_BACK_MIN_KB = '1024'
     $settings.VICTORY_NONCOHERENT_NO_BACK = '1'
-    $settings.VICTORY_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298'
+    # The last nine are the strand-hair draws: the driver's compiler crashes on every CS_InterpolateStrands, so
+    # strands would be drawn from unwritten positions (dark scribbles); hair keeps its painted layer.
+    $settings.VICTORY_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298,f9f378aa4d487320,e38865315b050ed9,643101624bd14159,1df91ec81a678fd0,ae6c164eea5aa84b,43cfb5b69105e332,0ce887704e52e51d,4454eab1bf64eca9,2d0cace65bc05bb2'
     $settings.VICTORY_FRAMEGEN_VERSION = '3'
 } else {
     $settings.VICTORY_NVIDIA = '0'

@@ -687,8 +687,12 @@ pub(crate) fn early(p: &Arc<Pending>) {
 
 /// Shader hashes whose pipelines are left out in every build
 /// (`VICTORY_LEAVE_OUT=<16 hex digits>[,..]`; unset/empty on AMD, set under
-/// `-Nvidia` to skip face relocation `02384a60fda6f2d0` and heat-haze
-/// `731a39171b568298` which produces dark/warped silhouette blocks with DLSS).
+/// `-Nvidia` to skip the VFX triangle-clip heap defrag `02384a60fda6f2d0`
+/// (`vfx_triangleClip:CS_DefragHeap_ComputeRelocations`), heat-haze `731a39171b568298`
+/// (`CS_IndirectApplyDiffusionInScattering_HeatHaze`, dark/warped silhouette blocks with
+/// DLSS) and the strand-hair draws (`VS_HairStrandGeometry`, `PS_HairStrandGBuffer`,
+/// `PS_HairStrandVBuffer`): the driver's compiler crashes on every `CS_InterpolateStrands`,
+/// so strands would be drawn from unwritten positions as dark scribbles).
 fn parse_leave_out(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(|h| h.trim().to_ascii_lowercase())
