@@ -65,6 +65,10 @@ mod book;
 pub mod hdr;
 #[cfg(windows)]
 mod host;
+/// Hardware ray tracing (`VICTORY_HW_RT=1`): DXR 1.1 structures for the
+/// title's `XboxBvhBuilder` calls (`victory-hle`'s `xboxbvh` module).
+#[cfg(windows)]
+pub mod hwrt;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]
