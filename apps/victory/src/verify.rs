@@ -75,6 +75,70 @@ pub fn run(dir: Option<PathBuf>, verbose: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use std::time::SystemTime;
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("victory-verify-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A readable RPF9 header: the magic, then a zero table-size word (the
+    /// synthetic archives hold no table, so the pre-flight passes).
+    fn rpf9_header() -> [u8; 0x40] {
+        let mut header = [0u8; 0x40];
+        header[..4].copy_from_slice(b"9FPR");
+        header
+    }
+
+    /// A complete synthetic dump: every top-level file and every pack's
+    /// archive. No game data; every byte is made up here.
+    fn full_dump(dir: &Path) {
+        for name in dump::TOP {
+            let bytes: &[u8] = if name.ends_with(".rpf") {
+                &rpf9_header()
+            } else {
+                b"x"
+            };
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        for name in dump::PACKS {
+            std::fs::create_dir_all(dir.join("pack").join(name)).unwrap();
+            std::fs::write(
+                dir.join("pack").join(name).join(format!("{name}.rpf")),
+                rpf9_header(),
+            )
+            .unwrap();
+        }
+    }
+
+    /// Every path under `dir` with its size and modification time, sorted, so
+    /// two snapshots compare equal only when nothing was created or changed.
+    type Snapshot = Vec<(PathBuf, u64, Option<SystemTime>)>;
+
+    fn snapshot(dir: &Path) -> Snapshot {
+        fn walk(base: &Path, dir: &Path, out: &mut Snapshot) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                out.push((
+                    path.strip_prefix(base).unwrap().to_path_buf(),
+                    meta.len(),
+                    meta.modified().ok(),
+                ));
+                if meta.file_type().is_dir() {
+                    walk(base, &path, out);
+                }
+            }
+        }
+        let mut out = Snapshot::new();
+        walk(dir, dir, &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
 
     #[test]
     fn missing_dir_is_an_error_before_reading_anything() {
@@ -82,5 +146,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let error = run(Some(dir), false).unwrap_err().to_string();
         assert!(error.contains("is not a folder"), "{error}");
+    }
+
+    #[test]
+    fn a_correct_dump_passes() {
+        let dir = tmp("ok");
+        full_dump(&dir);
+        std::fs::write(
+            dir.join(dump::MANIFEST),
+            "a | 1 | t | pack\\core_bvh4\\core_bvh4.rpf\n",
+        )
+        .unwrap();
+        run(Some(dir.clone()), false).expect("a complete synthetic dump passes");
+        assert_eq!(dump::audit(&dir).worst(), Level::Ok);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The archive image's header says whether the file really is RPF9: a
+    /// right-sized archive of zeros (an interrupted copy) starts with `XXXX`.
+    #[test]
+    fn a_wrong_archive_image_header_is_reported() {
+        let dir = tmp("badimage");
+        full_dump(&dir);
+        std::fs::write(dir.join("data.rpf"), b"XXXX").unwrap();
+        let error = run(Some(dir.clone()), false).unwrap_err().to_string();
+        assert!(
+            error.contains("problem(s)") && error.contains("will not boot"),
+            "{error}"
+        );
+        let report = dump::audit(&dir);
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.level == Level::Bad && f.detail.contains("data.rpf"))
+            .expect("the damaged archive is named");
+        assert!(finding.detail.contains("9FPR"), "{}", finding.detail);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error() {
+        let dir = tmp("missing");
+        full_dump(&dir);
+        std::fs::remove_file(dir.join("levels.rpf")).unwrap();
+        let error = run(Some(dir.clone()), false).unwrap_err().to_string();
+        assert!(
+            error.contains("problem(s)") && error.contains("will not boot"),
+            "{error}"
+        );
+        let report = dump::audit(&dir);
+        assert!(
+            report.findings.iter().any(|f| f.level == Level::Bad
+                && f.title.contains("top-level")
+                && f.detail.contains("levels.rpf")),
+            "{:?}",
+            report.findings
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The audit is read-only: no file is created, removed, resized or
+    /// touched (the snapshot includes sizes and modification times).
+    #[test]
+    fn nothing_in_the_dump_is_created_or_modified() {
+        let dir = tmp("readonly");
+        full_dump(&dir);
+        std::fs::write(dir.join(dump::MANIFEST), "a | 1 | t | data.rpf\n").unwrap();
+        let before = snapshot(&dir);
+        run(Some(dir.clone()), true).expect("the dump passes");
+        let after = snapshot(&dir);
+        assert_eq!(before, after, "the audit must not change the dump");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
