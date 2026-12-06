@@ -2163,11 +2163,26 @@ fn display_tab(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, inspecto
         entry_row(ui, state, e, Some(fg_sub), inspector);
     }
     // The switches that go with it (on async compute): FSR only, as the
-    // FSR version selector below.
+    // FSR version selector below. Exclude NVIDIA's DLSS multiplier entry.
     if !dlss_active {
-        for e in fg_entries {
+        for e in fg_entries.filter(|e| e.name() != "VICTORY_DLSS_FG_MULT") {
             entry_row(ui, state, e, None, inspector);
         }
+    }
+
+    // 2b. DLSS Frame Generation multiplier: 2x..6x, live once generation is on.
+    // (Only when this run asked for DLSS FG; AMD FSR FG is 2x only.)
+    if crate::dlss::fg_requested()
+        && let Some(e) = crate::live::entries().iter().find(|e| e.name() == "VICTORY_DLSS_FG_MULT")
+    {
+        let requested = crate::dlss::fg_multiplier();
+        let (effective, max_mult) = crate::dlss::effective_fg_multiplier();
+        let sub = if requested > effective {
+            format!("Now {effective}x (GPU max {max_mult}x)")
+        } else {
+            format!("Now {effective}x")
+        };
+        entry_row(ui, state, e, Some((sub.as_str(), DIM)), inspector);
     }
 
     // 3. Upscaler Quality dropdown (shows active DLSS/FSR cleanly).
