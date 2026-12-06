@@ -127,10 +127,10 @@ pub(super) const CATALOG: &[OverrideSpec] = &[
     // --- Performance & GPU ---
     OverrideSpec {
         key: "VICTORY_THIN_THREADS",
-        default: "12",
+        default: "auto",
         category: "Performance & GPU",
-        desc: "Command-list translator thin worker thread count.",
-        hints: &["8", "12", "16"],
+        desc: "Command-list translator thin worker thread count (default: CPUs - 2, 1-32).",
+        hints: &["8", "12", "16", "24"],
     },
     OverrideSpec {
         key: "VICTORY_WIDE_THREADS",
