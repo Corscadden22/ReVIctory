@@ -5425,35 +5425,8 @@ impl HostHeap {
         tabled_out() && stamp != 0 && u64::from(now.wrapping_sub(stamp)) <= window
     }
 
-    /// A draw of `frame` is about to read title slot `index` through the
-    /// title's own table: said before it reads the slot's record, so that
-    /// the title's write of the slot either is the record the draw then
-    /// reads (and the draw makes the slot from it), or finds the slot read
-    /// in this frame ([`HostHeap::table_read_now`]) and makes it itself
-    /// (`crate::tablewrite`). For that, the stamp is stored with a full
-    /// barrier before the record is read; the writer's is the slot's lock,
-    /// taken between its write of the record and its look at the stamp.
-    /// Once per slot and frame.
-    #[inline]
-    pub(crate) fn table_reads(&self, index: u32, frame: u64) {
-        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-        if self.sampler {
-            return;
-        }
-        let Some(meta) = self.slot_meta.get(index as usize) else {
-            return;
-        };
-        let stamp = &meta.table_read;
-        let now = (frame as u32).wrapping_add(1).max(1);
-        let old = stamp.load(Relaxed);
-        if old != now {
-            // (Lost to another thread's stamp: as good as this one.)
-            let _ = stamp.compare_exchange(old, now, SeqCst, Relaxed);
-        }
-    }
-
     /// Whether a draw of the frame under way has read title slot `index`
-    /// through the title's own table ([`HostHeap::table_reads`]). (Never
+    /// through the title's own table ([`HostHeap::read_table_slot_and_check`]). (Never
     /// for a title that does not wait for frames: it has no frame count,
     /// and a slot read once would count as read for good.)
     fn table_read_now(&self, index: u32) -> bool {
@@ -5534,12 +5507,6 @@ impl HostHeap {
         } else {
             textures.remove(index);
         }
-    }
-
-    /// Title slot `index` lies in a table a draw reads or had made afresh:
-    /// what it holds is the draw's to make ([`HostHeap::copied_tabled`]).
-    pub(crate) fn slot_tabled(&self, index: u32) {
-        self.tabled_in(index, false, crate::frame::current());
     }
 
     /// The title slots that hold buffer views.
@@ -7443,6 +7410,43 @@ impl HostHeap {
             && index < self.count
             && self.slot_meta.get(index as usize).is_some_and(|m| m.quick.load(std::sync::atomic::Ordering::Acquire) == key)
             && super::record_live(i, generation)
+    }
+
+    /// Combined hot-path check for [`crate::draw::State::table_entry`]:
+    /// records `table_read` (`SeqCst`, strictly BEFORE reading the title
+    /// descriptor record at `handle`), reads `words`, and checks whether the
+    /// host slot was already mirrored from `words` using a single `slot_meta`
+    /// lookup.
+    #[inline]
+    pub(crate) fn read_table_slot_and_check(
+        &self,
+        index: u32,
+        handle: u64,
+        frame: u64,
+        mark_read: bool,
+        entry_quick: bool,
+    ) -> ([u32; 3], bool) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
+        let meta = self.slot_meta.get(index as usize);
+        if mark_read
+            && !self.sampler
+            && let Some(m) = meta
+        {
+            let now = (frame as u32).wrapping_add(1).max(1);
+            let old = m.table_read.load(Relaxed);
+            if old != now {
+                let _ = m.table_read.compare_exchange(old, now, SeqCst, Relaxed);
+            }
+        }
+        // SAFETY: a descriptor slot in title memory, as `mirror` reads it.
+        let words = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+        let [tag, i, generation] = words;
+        if !entry_quick || tag != VIEW_TAG || index >= self.count || !quick_mirror() {
+            return (words, false);
+        }
+        let key = u64::from(generation) << 32 | u64::from(i);
+        let already = meta.is_some_and(|m| m.quick.load(Acquire) == key) && super::record_live(i, generation);
+        (words, already)
     }
 
     /// Notes (or forgets) a slot holding a ray-tracing structure's view, for
