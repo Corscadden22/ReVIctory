@@ -142,6 +142,9 @@ static LOGGED_FIRST_REG: AtomicBool = AtomicBool::new(false);
 static LOGGED_FIRST_SWAP: AtomicBool = AtomicBool::new(false);
 static LOGGED_SKIPPED_SYNC: AtomicBool = AtomicBool::new(false);
 static LOGGED_FIRST_ADV: AtomicBool = AtomicBool::new(false);
+static LOGGED_FIRST_CREATE: AtomicBool = AtomicBool::new(false);
+static LOGGED_SPRITE_URLS: AtomicU8 = AtomicU8::new(0);
+static LOGGED_URL_DEFS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
 
 static TITLE: OnceLock<Title> = OnceLock::new();
 
@@ -836,37 +839,90 @@ extern "system" fn create_character_instance_hook(
         // Check vtable first so Shapes/TextFields/Buttons are rejected in 1 load.
         // SAFETY: `obj` is a freshly constructed polymorphic `DisplayObjectBase*`.
         let vtable = unsafe { *(obj as *const usize) };
-        if vtable == title.sprite_vtable && unsafe { is_our_icon_sprite(obj) } {
-            let addr = obj.addr();
-            let movie_addr = movie_impl.addr();
-            if !LOGGED_FIRST_REG.swap(true, Ordering::Relaxed) {
-                let flags = unsafe { *(addr.wrapping_add(SPRITE_FLAGS_OFFSET) as *const u16) };
-                let depth = unsafe { *(addr.wrapping_add(0x2c) as *const i32) };
-                let cur = unsafe { *(addr.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
-                let want = victory_core::pad::active_device() as u32;
-                tracing::info!(
-                    kind,
-                    flags = format_args!("{flags:#06x}"),
-                    depth,
-                    cur,
-                    want,
-                    movie_impl = format_args!("{movie_addr:#x}"),
-                    "prompts: registered first live 3-frame icon sprite via CreateCharacterInstance"
-                );
+        if !LOGGED_FIRST_CREATE.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                kind,
+                vtable = format_args!("{vtable:#x}"),
+                expected_sprite_vtable = format_args!("{:#x}", title.sprite_vtable),
+                "prompts: CreateCharacterInstance hook active"
+            );
+        }
+        if vtable == title.sprite_vtable {
+            // One-time diagnostic for distinct `MovieDataDef`s creating sprites.
+            {
+                let base = obj.addr();
+                let p_def = unsafe { *(base.wrapping_add(SPRITE_DEF_OFFSET) as *const usize) };
+                if p_def >= 0x10000 {
+                    let movie_data =
+                        unsafe { *(p_def.wrapping_add(SPRITE_DEF_MOVIE_DATA_OFFSET) as *const usize) };
+                    let already = LOGGED_URL_DEFS
+                        .iter()
+                        .any(|s| s.load(Ordering::Relaxed) == movie_data);
+                    if movie_data >= 0x10000 && !already && LOGGED_SPRITE_URLS.load(Ordering::Relaxed) < 16 {
+                        cache_insert(&LOGGED_URL_DEFS, movie_data);
+                        let n = LOGGED_SPRITE_URLS.fetch_add(1, Ordering::Relaxed);
+                        if n < 16 {
+                            let frames = unsafe {
+                                *(p_def.wrapping_add(SPRITE_DEF_FRAME_COUNT_OFFSET) as *const u32)
+                            };
+                            let load_task = unsafe {
+                                *(movie_data.wrapping_add(MOVIE_DATA_LOAD_TASK_OFFSET)
+                                    as *const usize)
+                            };
+                            let url_str = if load_task >= 0x10000 {
+                                let url = unsafe {
+                                    *(load_task.wrapping_add(LOAD_TASK_URL_OFFSET)
+                                        as *const UiString)
+                                };
+                                unsafe { UiText::read(url) }
+                                    .map(|t| t.as_str().to_owned())
+                                    .unwrap_or_else(|| "<unreadable>".to_owned())
+                            } else {
+                                "<null-load-task>".to_owned()
+                            };
+                            tracing::info!(
+                                kind,
+                                frames,
+                                url = %url_str,
+                                "prompts: saw GFx::Sprite movie"
+                            );
+                        }
+                    }
+                }
             }
-            let mut live = LIVE_SPRITES.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = live.iter_mut().find(|e| e.sprite == addr) {
-                existing.movie_impl = movie_addr;
-                existing.last_frame = u32::MAX;
-            } else {
-                live.push(LiveSprite {
-                    sprite: addr,
-                    movie_impl: movie_addr,
-                    last_frame: u32::MAX,
-                });
+            if unsafe { is_our_icon_sprite(obj) } {
+                let addr = obj.addr();
+                let movie_addr = movie_impl.addr();
+                if !LOGGED_FIRST_REG.swap(true, Ordering::Relaxed) {
+                    let flags = unsafe { *(addr.wrapping_add(SPRITE_FLAGS_OFFSET) as *const u16) };
+                    let depth = unsafe { *(addr.wrapping_add(0x2c) as *const i32) };
+                    let cur =
+                        unsafe { *(addr.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
+                    let want = victory_core::pad::active_device() as u32;
+                    tracing::info!(
+                        kind,
+                        flags = format_args!("{flags:#06x}"),
+                        depth,
+                        cur,
+                        want,
+                        movie_impl = format_args!("{movie_addr:#x}"),
+                        "prompts: registered first live 3-frame icon sprite via CreateCharacterInstance"
+                    );
+                }
+                let mut live = LIVE_SPRITES.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(existing) = live.iter_mut().find(|e| e.sprite == addr) {
+                    existing.movie_impl = movie_addr;
+                    existing.last_frame = u32::MAX;
+                } else {
+                    live.push(LiveSprite {
+                        sprite: addr,
+                        movie_impl: movie_addr,
+                        last_frame: u32::MAX,
+                    });
+                }
+                LIVE_COUNT.store(live.len(), Ordering::Release);
+                DIRTY_SPRITES.fetch_add(1, Ordering::Release);
             }
-            LIVE_COUNT.store(live.len(), Ordering::Release);
-            DIRTY_SPRITES.fetch_add(1, Ordering::Release);
         }
     }
     obj
