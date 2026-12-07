@@ -74,7 +74,9 @@ pub struct HookOffsets {
     pub movie_address_builder: PointerOffset,
     /// The function that assigns C text to a UI runtime string.
     pub string_assign: CodeOffset,
-    /// `GFx::Sprite::~Sprite` deleting destructor vtable slot (`+0x000`).
+    /// `AS3Support::CreateCharacterInstance` vtable slot (`+0x20`).
+    pub create_character_instance: PointerOffset,
+    /// `GFx::Sprite::~Sprite` deleting destructor vtable slot (`+0x000`, also `GFx::Sprite::vtable` base).
     pub sprite_dtor: PointerOffset,
     /// `GFx::Sprite::AdvanceFrame` vtable slot (`+0x248`).
     pub sprite_advance_frame: PointerOffset,

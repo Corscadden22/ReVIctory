@@ -76,6 +76,14 @@ impl TryFrom<u32> for Request {
 
 type BuildAddress = unsafe extern "system" fn(*mut c_void, *mut UiString, *const Location);
 type AssignString = unsafe extern "system" fn(*mut UiString, *const c_char);
+type CreateCharacterInstance = unsafe extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    *const c_void,
+    *mut c_void,
+    *const u32,
+    i32,
+) -> *mut c_void;
 type SpriteDtor = unsafe extern "system" fn(*mut c_void, i32) -> *mut c_void;
 type AdvanceFrame = unsafe extern "system" fn(*mut c_void, u8, f32);
 type ExecuteFrame0 = unsafe extern "system" fn(*mut c_void);
@@ -86,6 +94,8 @@ type SetPlayState = unsafe extern "system" fn(*mut c_void, u32);
 struct Title {
     build_address: BuildAddress,
     assign_string: AssignString,
+    create_character: Option<CreateCharacterInstance>,
+    sprite_vtable: usize,
     sprite_dtor: Option<SpriteDtor>,
     advance_frame: Option<AdvanceFrame>,
     execute_frame0: Option<ExecuteFrame0>,
@@ -130,6 +140,8 @@ static LAST_SEEN_DEVICE: AtomicU8 = AtomicU8::new(u8::MAX);
 static DIRTY_SPRITES: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_FIRST_REG: AtomicBool = AtomicBool::new(false);
 static LOGGED_FIRST_SWAP: AtomicBool = AtomicBool::new(false);
+static LOGGED_SKIPPED_SYNC: AtomicBool = AtomicBool::new(false);
+static LOGGED_FIRST_ADV: AtomicBool = AtomicBool::new(false);
 
 static TITLE: OnceLock<Title> = OnceLock::new();
 
@@ -245,17 +257,21 @@ pub unsafe fn install(
         Ok(addr)
     };
 
-    let (sprite_dtor, advance_frame, execute_frame0, goto_frame, set_play_state) =
+    let (create_character, sprite_vtable, sprite_dtor, advance_frame, execute_frame0, goto_frame, set_play_state) =
         if style == Style::Auto {
+            let create_addr = read_code_slot(offsets.create_character_instance.0)?;
             let dtor_addr = read_code_slot(offsets.sprite_dtor.0)?;
             let adv_addr = read_code_slot(offsets.sprite_advance_frame.0)?;
             let f0_addr = read_code_slot(offsets.sprite_execute_frame0.0)?;
             let goto_addr = image.code_address(offsets.sprite_goto_frame.0)?;
             let play_addr = image.code_address(offsets.sprite_set_play_state.0)?;
+            let vtable_addr = image.base().wrapping_add(offsets.sprite_dtor.0 as usize);
             // SAFETY: all addresses were verified inside the image's code sections
-            // and match the `GFx::Sprite` Win64 ABI.
+            // and match the Scaleform `AS3Support` / `GFx::Sprite` Win64 ABI.
             unsafe {
                 (
+                    Some(std::mem::transmute::<usize, CreateCharacterInstance>(create_addr)),
+                    vtable_addr,
                     Some(std::mem::transmute::<usize, SpriteDtor>(dtor_addr)),
                     Some(std::mem::transmute::<usize, AdvanceFrame>(adv_addr)),
                     Some(std::mem::transmute::<usize, ExecuteFrame0>(f0_addr)),
@@ -264,7 +280,7 @@ pub unsafe fn install(
                 )
             }
         } else {
-            (None, None, None, None, None)
+            (None, 0, None, None, None, None, None)
         };
 
     // SAFETY: both addresses are code of the build the offsets belong to,
@@ -274,6 +290,8 @@ pub unsafe fn install(
         Title {
             build_address: std::mem::transmute::<usize, BuildAddress>(build_address),
             assign_string: std::mem::transmute::<usize, AssignString>(assign_string),
+            create_character,
+            sprite_vtable,
             sprite_dtor,
             advance_frame,
             execute_frame0,
@@ -287,11 +305,13 @@ pub unsafe fn install(
     // SAFETY: no title thread runs, per the caller.
     unsafe { image.write_pointer(slot, hook as usize) }?;
     if style == Style::Auto {
+        let create_hook: CreateCharacterInstance = create_character_instance_hook;
         let dtor_hook: SpriteDtor = sprite_dtor_hook;
         let adv_hook: AdvanceFrame = sprite_advance_frame;
         let f0_hook: ExecuteFrame0 = sprite_execute_frame0;
         // SAFETY: no title thread runs, per the caller.
         unsafe {
+            image.write_pointer(offsets.create_character_instance.0, create_hook as usize)?;
             image.write_pointer(offsets.sprite_dtor.0, dtor_hook as usize)?;
             image.write_pointer(offsets.sprite_advance_frame.0, adv_hook as usize)?;
             image.write_pointer(offsets.sprite_execute_frame0.0, f0_hook as usize)?;
@@ -709,7 +729,19 @@ unsafe fn sync_icon_sprite(sprite: *mut c_void, want: u32, title: &Title) -> boo
     let flags = unsafe { *(base.wrapping_add(SPRITE_FLAGS_OFFSET) as *const u16) };
     let initialized = (flags & (1 << 11)) != 0;
     let unloaded = (flags & (1 << 12)) != 0;
-    if !initialized || unloaded {
+    // SAFETY: `Depth` (`i32`) at `sprite + 0x2c`; `GotoFrame` requires `depth > -2`.
+    let depth = unsafe { *(base.wrapping_add(0x2c) as *const i32) };
+    if !initialized || unloaded || depth < -1 {
+        if !LOGGED_SKIPPED_SYNC.swap(true, Ordering::Relaxed) {
+            let cur = unsafe { *(base.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
+            tracing::info!(
+                flags = format_args!("{flags:#06x}"),
+                depth,
+                cur,
+                want,
+                "prompts: waiting for live icon sprite initialization before frame sync"
+            );
+        }
         return false;
     }
     // SAFETY: `CurrentFrame` (`u32`) at `sprite + 0x11c`.
@@ -778,6 +810,66 @@ unsafe fn sweep_movie_icons(movie_impl: usize, want: u32, title: &Title) {
     }
     let remaining = live.iter().filter(|e| e.last_frame != want).count();
     DIRTY_SPRITES.store(remaining, Ordering::Release);
+}
+
+/// `AS3Support::CreateCharacterInstance` vtable hook (`+0x20`, `0x663_4c40`):
+/// the single construction path for every AS3 `GFx::Sprite` / `MovieClip` in
+/// the title. Registers every newly instantiated 3-frame button icon sprite so
+/// [`sprite_advance_frame`] keeps it synced to [`victory_core::pad::active_device`].
+extern "system" fn create_character_instance_hook(
+    this: *mut c_void,
+    movie_impl: *mut c_void,
+    create_info: *const c_void,
+    parent: *mut c_void,
+    rid: *const u32,
+    kind: i32,
+) -> *mut c_void {
+    let Some(title) = TITLE.get() else {
+        return std::ptr::null_mut();
+    };
+    let Some(orig) = title.create_character else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: forward directly to `AS3Support::CreateCharacterInstance`.
+    let obj = unsafe { orig(this, movie_impl, create_info, parent, rid, kind) };
+    if !obj.is_null() && title.sprite_vtable != 0 {
+        // Check vtable first so Shapes/TextFields/Buttons are rejected in 1 load.
+        // SAFETY: `obj` is a freshly constructed polymorphic `DisplayObjectBase*`.
+        let vtable = unsafe { *(obj as *const usize) };
+        if vtable == title.sprite_vtable && unsafe { is_our_icon_sprite(obj) } {
+            let addr = obj.addr();
+            let movie_addr = movie_impl.addr();
+            if !LOGGED_FIRST_REG.swap(true, Ordering::Relaxed) {
+                let flags = unsafe { *(addr.wrapping_add(SPRITE_FLAGS_OFFSET) as *const u16) };
+                let depth = unsafe { *(addr.wrapping_add(0x2c) as *const i32) };
+                let cur = unsafe { *(addr.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
+                let want = victory_core::pad::active_device() as u32;
+                tracing::info!(
+                    kind,
+                    flags = format_args!("{flags:#06x}"),
+                    depth,
+                    cur,
+                    want,
+                    movie_impl = format_args!("{movie_addr:#x}"),
+                    "prompts: registered first live 3-frame icon sprite via CreateCharacterInstance"
+                );
+            }
+            let mut live = LIVE_SPRITES.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = live.iter_mut().find(|e| e.sprite == addr) {
+                existing.movie_impl = movie_addr;
+                existing.last_frame = u32::MAX;
+            } else {
+                live.push(LiveSprite {
+                    sprite: addr,
+                    movie_impl: movie_addr,
+                    last_frame: u32::MAX,
+                });
+            }
+            LIVE_COUNT.store(live.len(), Ordering::Release);
+            DIRTY_SPRITES.fetch_add(1, Ordering::Release);
+        }
+    }
+    obj
 }
 
 /// `GFx::Sprite::ExecuteFrame0Events` vtable hook (`+0x390`): registers every
@@ -873,6 +965,9 @@ extern "system" fn sprite_advance_frame(sprite: *mut c_void, next_frame: u8, fra
         return;
     };
     if !sprite.is_null() {
+        if !LOGGED_FIRST_ADV.swap(true, Ordering::Relaxed) {
+            tracing::info!("prompts: sprite_advance_frame hook active");
+        }
         let dev = victory_core::pad::active_device() as u8;
         let want = u32::from(dev);
         if LAST_SEEN_DEVICE.load(Ordering::Relaxed) != dev {
@@ -1075,6 +1170,8 @@ mod tests {
                 .set(Title {
                     build_address,
                     assign_string,
+                    create_character: None,
+                    sprite_vtable: 0,
                     sprite_dtor: None,
                     advance_frame: None,
                     execute_frame0: None,

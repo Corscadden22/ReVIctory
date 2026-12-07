@@ -412,6 +412,7 @@ pub fn run(
                 let offsets = HookOffsets {
                     movie_address_builder: PointerOffset(0x62f_3388),
                     string_assign: CodeOffset(0xeb_ba60),
+                    create_character_instance: PointerOffset(0x663_4c40),
                     sprite_dtor: PointerOffset(0x663_7080),
                     sprite_advance_frame: PointerOffset(0x663_72c8),
                     sprite_execute_frame0: PointerOffset(0x663_7410),
