@@ -3773,12 +3773,16 @@ pub(crate) fn let_go_idle() {
     let mut looked = 0;
     let began = std::time::Instant::now();
     let max_evict_per_tick: u64 = if drain { 2048 } else { 512 };
-    let max_sweep_us: u128 = if drain { 3_000 } else { 1_500 };
+    let max_sweep_us: u128 = if drain { 10_000 } else { 1_500 };
     let mut look = |at: usize, gives: Option<u64>| {
+        let time_cap = if drain { went > 0 } else { went > 0 || looked >= 256 };
         if given >= most
             || went >= max_evict_per_tick
-            || ((went > 0 || looked >= 256) && (looked & 31) == 0 && began.elapsed().as_micros() >= max_sweep_us)
+            || (time_cap && (looked & 31) == 0 && began.elapsed().as_micros() >= max_sweep_us)
         {
+            if part == PART {
+                FROM.store(at, Relaxed);
+            }
             return false;
         }
         looked += 1;
