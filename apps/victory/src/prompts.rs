@@ -74,10 +74,16 @@ pub struct HookOffsets {
     pub movie_address_builder: PointerOffset,
     /// The function that assigns C text to a UI runtime string.
     pub string_assign: CodeOffset,
-    /// `GFx::Sprite::AdvanceFrame` vtable slot (for live mid-game Auto swapping).
+    /// `GFx::Sprite::~Sprite` deleting destructor vtable slot (`+0x000`).
+    pub sprite_dtor: PointerOffset,
+    /// `GFx::Sprite::AdvanceFrame` vtable slot (`+0x248`).
     pub sprite_advance_frame: PointerOffset,
+    /// `GFx::Sprite::ExecuteFrame0Events` vtable slot (`+0x390`).
+    pub sprite_execute_frame0: PointerOffset,
     /// `GFx::Sprite::GotoFrame` code address (for live mid-game Auto swapping).
     pub sprite_goto_frame: CodeOffset,
+    /// `GFx::Sprite::SetPlayState` code address (keeps icon sprites in the play list).
+    pub sprite_set_play_state: CodeOffset,
 }
 
 /// The icon numbers and the gamepad controls each one pictures: the
