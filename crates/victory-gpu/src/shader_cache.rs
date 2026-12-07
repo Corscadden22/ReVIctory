@@ -1026,9 +1026,17 @@ fn encode(s: &HostShader, source: &str) -> Vec<u8> {
         let why = q.why.as_deref().unwrap_or("");
         word(&mut out, why.len() as u32);
         out.extend(why.as_bytes());
+        if q.lifted() > 1 {
+            word(&mut out, RQ_MULTI_REV);
+        }
     }
     out
 }
+
+/// Surgical cache revision tag appended only to multi-query lifted RT shaders
+/// (`ray_queries.lifted() > 1`) so RayQuery handle-reuse improvements refresh
+/// only those ~12 RT compute shaders without invalidating the packed cache.
+const RQ_MULTI_REV: u32 = 0x5251_0001;
 
 /// The shader and the build of the translator that made it.
 fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
@@ -1117,6 +1125,9 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
         if !why.is_empty() {
             ray_queries.why = Some(String::from_utf8(why).ok()?);
         }
+        if ray_queries.lifted() > 1 && r.word() != Some(RQ_MULTI_REV) {
+            return None;
+        }
     }
     r.0.is_empty().then_some((
         HostShader {
@@ -1183,8 +1194,10 @@ mod tests {
         let bytes = encode(&lifted, "made by");
         assert_eq!(decode(&bytes).expect("decoded").0.ray_queries, lifted.ray_queries);
         // A program without any is encoded as before: no record at its end.
-        assert_eq!(encode(&plain, "made by").len() + 16 + 12 + 34, bytes.len());
+        // Multi-query lifted programs append a 4-byte `RQ_MULTI_REV` tag.
+        assert_eq!(encode(&plain, "made by").len() + 16 + 12 + 34 + 4, bytes.len());
         assert_eq!(decode(&encode(&plain, "made by")).expect("decoded").0.ray_queries, Default::default());
+        assert!(decode(&bytes[..bytes.len() - 4]).is_none(), "legacy multi-query entry triggers surgical refresh");
         assert!(decode(&bytes[..bytes.len() - 1]).is_none(), "a cut record is no entry");
     }
 
