@@ -643,7 +643,7 @@ fn meshlet_check() -> bool {
 /// Full-buffer meshlet recheck cadence (frames): the 16-byte header is verified
 /// every frame, and a full-buffer stamp check runs every `MESHLET_FULL_RECHECK_FRAMES`
 /// frames (or every frame when `VICTORY_HWRT_MESHLET_CHECK=always`).
-const MESHLET_FULL_RECHECK_FRAMES: u64 = 16;
+const MESHLET_FULL_RECHECK_FRAMES: u64 = 64;
 
 fn meshlet_check_always() -> bool {
     static ALWAYS: OnceLock<bool> = OnceLock::new();
@@ -1297,9 +1297,9 @@ impl Drop for Lease {
 /// that a BLAS built anew elsewhere or evicted is never freed under a TLAS
 /// still used.
 /// Sample TLAS BLAS-usage feedback every Nth frame (`BLAS_KEEP_FRAMES = 120`,
-/// so every 4th frame still delivers 30 full samples per LRU keep window while
-/// eliminating 75% of `used_buf` leases, readback copies, and CPU scans).
-const FEEDBACK_FRAME_STRIDE: u64 = 4;
+/// so every 8th frame still delivers 15 full samples per LRU keep window while
+/// eliminating 87.5% of `used_buf` leases, readback copies, and CPU scans).
+const FEEDBACK_FRAME_STRIDE: u64 = 8;
 
 #[derive(Default)]
 struct BlasRefs {
@@ -2598,6 +2598,21 @@ fn create_default_buffer(
     res.ok_or_else(windows::core::Error::empty)
 }
 
+/// A resource-targeted UAV barrier (the caller must keep `res` alive on the
+/// command list via `list.keep(res)`).
+fn uav_barrier_for(res: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // SAFETY: non-owning pointer kept alive by `list.keep` for the command list's lifetime.
+                pResource: unsafe { std::mem::transmute_copy(res) },
+            }),
+        },
+    }
+}
+
 impl HwRtManager {
     fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
         let device5: ID3D12Device5 = device.cast()?;
@@ -3443,13 +3458,11 @@ impl HwRtManager {
             wave.clear();
             return;
         };
-        let uav_barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            ..Default::default()
-        };
+        let mut uav_barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(wave.len());
 
         for r in wave.iter() {
             list.keep(&r.dest_as.buffer);
+            uav_barriers.push(uav_barrier_for(&r.dest_as.buffer));
             if let Some(ref src) = r.src_as {
                 list.keep(&src.buffer);
             }
@@ -3476,9 +3489,10 @@ impl HwRtManager {
                 );
             }
         }
-        // One UAV barrier completes all concurrent BLAS builds/refits in this wave.
-        // SAFETY: open list.
-        unsafe { list4.ResourceBarrier(&[uav_barrier]) };
+        // Targeted UAV barriers complete all concurrent BLAS builds/refits in
+        // this wave without draining unrelated graphics/compute work in flight.
+        // SAFETY: open list, every `dest_as.buffer` is kept on `list`.
+        unsafe { list4.ResourceBarrier(&uav_barriers) };
         STATS[11].fetch_add(1, Ordering::Relaxed);
 
         self.show(
@@ -4462,18 +4476,6 @@ impl HwRtManager {
         let started = std::time::Instant::now();
         let want_compaction = b.postbuild.iter().any(|&(_, kind)| kind == 0);
         let mut flags = pc_build_flags(b.flags, want_compaction);
-        let uav_barrier_for = |res: &ID3D12Resource| -> D3D12_RESOURCE_BARRIER {
-            D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                        // SAFETY: non-owning pointer kept alive by `list.keep` for the command list's lifetime.
-                        pResource: unsafe { std::mem::transmute_copy(res) },
-                    }),
-                },
-            }
-        };
         let mut used_buf_restore: Option<ID3D12Resource> = None;
         {
             // --- TLAS BUILD ---
