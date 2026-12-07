@@ -3772,7 +3772,7 @@ pub(crate) fn let_go_idle() {
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
     let began = std::time::Instant::now();
-    let max_evict_per_tick: u64 = if drain { 2048 } else { 512 };
+    let max_evict_per_tick: u64 = if drain { 4096 } else { 512 };
     let max_sweep_us: u128 = if drain { 10_000 } else { 1_500 };
     let mut look = |at: usize, gives: Option<u64>| {
         let time_cap = if drain { went > 0 } else { went > 0 || looked >= 256 };
@@ -4196,6 +4196,28 @@ pub(crate) fn made_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
         return None;
     }
     hosted(this, false).map(|made| made.0)
+}
+
+/// The host copy of `this` matching `raw` (`ID3D12Resource::as_raw`): checks
+/// the current copy first, then a recently replaced copy (from a mip upgrade
+/// or sparse-block repack) while still alive, returning `(copy, is_current)`.
+#[cfg(windows)]
+pub(crate) fn copy_matching(this: This, raw: *mut c_void) -> Option<(std::sync::Arc<HostTexture>, bool)> {
+    use windows::core::Interface;
+    if this.is_null() || raw.is_null() {
+        return None;
+    }
+    if let Some(c) = made_copy(this).filter(|c| c.texture.as_raw() == raw) {
+        return Some((c, true));
+    }
+    let replaced = resource(this)
+        .host
+        .replaced
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade);
+    replaced.filter(|c| c.texture.as_raw() == raw).map(|c| (c, false))
 }
 
 /// A host texture like the title's: same description, in GPU memory,
