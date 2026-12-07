@@ -96,6 +96,9 @@ struct Title {
     assign_string: AssignString,
     create_character: Option<CreateCharacterInstance>,
     sprite_vtable: usize,
+    sprite_def_vtable: usize,
+    movie_data_def_vtable: usize,
+    load_task_data_vtable: usize,
     sprite_dtor: Option<SpriteDtor>,
     advance_frame: Option<AdvanceFrame>,
     execute_frame0: Option<ExecuteFrame0>,
@@ -107,14 +110,11 @@ struct Title {
 const SPRITE_AS_ROOT_OFFSET: usize = 0x20;
 const AS_ROOT_MOVIE_IMPL_OFFSET: usize = 0x10;
 const SPRITE_FLAGS_OFFSET: usize = 0x6a;
-const SPRITE_MOVIE_DEF_OFFSET: usize = 0xb0;
 const SPRITE_DEF_OFFSET: usize = 0x110;
 const SPRITE_PLAY_STATE_OFFSET: usize = 0x118;
 const SPRITE_CURRENT_FRAME_OFFSET: usize = 0x11c;
 const SPRITE_DEF_MOVIE_DATA_OFFSET: usize = 0x20;
 const SPRITE_DEF_FRAME_COUNT_OFFSET: usize = 0x30;
-const MOVIE_DEF_BIND_DATA_OFFSET: usize = 0x60;
-const BIND_DATA_MOVIE_DATA_OFFSET: usize = 0x18;
 const MOVIE_DATA_LOAD_TASK_OFFSET: usize = 0x40;
 const LOAD_TASK_URL_OFFSET: usize = 0x48;
 /// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps`).
@@ -260,7 +260,18 @@ pub unsafe fn install(
         Ok(addr)
     };
 
-    let (create_character, sprite_vtable, sprite_dtor, advance_frame, execute_frame0, goto_frame, set_play_state) =
+    let (
+        create_character,
+        sprite_vtable,
+        sprite_def_vtable,
+        movie_data_def_vtable,
+        load_task_data_vtable,
+        sprite_dtor,
+        advance_frame,
+        execute_frame0,
+        goto_frame,
+        set_play_state,
+    ) =
         if style == Style::Auto {
             let create_addr = read_code_slot(offsets.create_character_instance.0)?;
             let dtor_addr = read_code_slot(offsets.sprite_dtor.0)?;
@@ -269,12 +280,18 @@ pub unsafe fn install(
             let goto_addr = image.code_address(offsets.sprite_goto_frame.0)?;
             let play_addr = image.code_address(offsets.sprite_set_play_state.0)?;
             let vtable_addr = image.base().wrapping_add(offsets.sprite_dtor.0 as usize);
+            let sprite_def_vt = image.base().wrapping_add(offsets.sprite_def_vtable.0 as usize);
+            let movie_data_vt = image.base().wrapping_add(offsets.movie_data_def_vtable.0 as usize);
+            let load_task_vt = image.base().wrapping_add(offsets.load_task_data_vtable.0 as usize);
             // SAFETY: all addresses were verified inside the image's code sections
             // and match the Scaleform `AS3Support` / `GFx::Sprite` Win64 ABI.
             unsafe {
                 (
                     Some(std::mem::transmute::<usize, CreateCharacterInstance>(create_addr)),
                     vtable_addr,
+                    sprite_def_vt,
+                    movie_data_vt,
+                    load_task_vt,
                     Some(std::mem::transmute::<usize, SpriteDtor>(dtor_addr)),
                     Some(std::mem::transmute::<usize, AdvanceFrame>(adv_addr)),
                     Some(std::mem::transmute::<usize, ExecuteFrame0>(f0_addr)),
@@ -283,7 +300,7 @@ pub unsafe fn install(
                 )
             }
         } else {
-            (None, 0, None, None, None, None, None)
+            (None, 0, 0, 0, 0, None, None, None, None, None)
         };
 
     // SAFETY: both addresses are code of the build the offsets belong to,
@@ -295,6 +312,9 @@ pub unsafe fn install(
             assign_string: std::mem::transmute::<usize, AssignString>(assign_string),
             create_character,
             sprite_vtable,
+            sprite_def_vtable,
+            movie_data_def_vtable,
+            load_task_data_vtable,
             sprite_dtor,
             advance_frame,
             execute_frame0,
@@ -382,7 +402,7 @@ impl UiText {
     /// `string` is a live UI runtime string that no other thread changes.
     unsafe fn read(string: UiString) -> Option<Self> {
         let block = string.0 & !STRING_FLAG_MASK;
-        if block == 0 {
+        if !(0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&block) {
             return None;
         }
         let from = block.checked_add(STRING_TEXT_OFFSET_BYTES)? as *const u8;
@@ -612,14 +632,47 @@ fn cache_insert(slots: &[AtomicUsize], val: usize) {
     }
 }
 
+/// Reads the `FileURL` string from a verified `GFx::MovieDataDef*`.
+///
+/// # Safety
+///
+/// `movie_data` is a live, valid pointer on the UI thread.
+unsafe fn read_movie_data_url(movie_data: usize, title: &Title) -> Option<UiText> {
+    if !(0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&movie_data)
+        || title.movie_data_def_vtable == 0
+        || title.load_task_data_vtable == 0
+    {
+        return None;
+    }
+    // Verify `MovieDataDef` vtable before reading `+0x40`.
+    // SAFETY: caller ensures `movie_data` is a live polymorphic Scaleform object.
+    let vt = unsafe { *(movie_data as *const usize) };
+    if vt != title.movie_data_def_vtable {
+        return None;
+    }
+    // SAFETY: `MovieDataDef (+0x40) -> LoadTaskData*`.
+    let load_task = unsafe { *(movie_data.wrapping_add(MOVIE_DATA_LOAD_TASK_OFFSET) as *const usize) };
+    if !(0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&load_task) {
+        return None;
+    }
+    // Verify `LoadTaskData` vtable before reading `+0x48`.
+    // SAFETY: `load_task` is a live `LoadTaskData*`.
+    if unsafe { *(load_task as *const usize) } != title.load_task_data_vtable {
+        return None;
+    }
+    // SAFETY: `LoadTaskData (+0x48) -> FileURL (UiString)`.
+    let url = unsafe { *(load_task.wrapping_add(LOAD_TASK_URL_OFFSET) as *const UiString) };
+    unsafe { UiText::read(url) }
+}
+
 /// Checks whether a `MovieDataDef*` carries our `":victory:"` file URL.
 ///
 /// # Safety
 ///
 /// `movie_data` is a live `Scaleform::GFx::MovieDataDef*` obtained from a live
 /// `GFx::SpriteDef` or `GFx::MovieDefImpl` on the UI thread.
-unsafe fn movie_data_is_ours(movie_data: usize) -> bool {
-    if movie_data < 0x10000 {
+unsafe fn movie_data_is_ours(movie_data: usize, title: &Title) -> bool {
+    if !(0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&movie_data) {
         return false;
     }
     for slot in &ICON_MOVIE_DATA_DEFS {
@@ -640,16 +693,8 @@ unsafe fn movie_data_is_ours(movie_data: usize) -> bool {
             break;
         }
     }
-    // SAFETY: verified `MovieDataDef (+0x40) -> LoadTaskData (+0x48) -> FileURL (UiString)`.
-    let is_ours = unsafe {
-        let load_task = *(movie_data.wrapping_add(MOVIE_DATA_LOAD_TASK_OFFSET) as *const usize);
-        if load_task < 0x10000 {
-            false
-        } else {
-            let url = *(load_task.wrapping_add(LOAD_TASK_URL_OFFSET) as *const UiString);
-            UiText::read(url).is_some_and(|t| t.as_str().contains(":victory:"))
-        }
-    };
+    let is_ours = unsafe { read_movie_data_url(movie_data, title) }
+        .is_some_and(|t| t.as_str().contains(":victory:"));
     if is_ours {
         cache_insert(&ICON_MOVIE_DATA_DEFS, movie_data);
     } else {
@@ -660,18 +705,27 @@ unsafe fn movie_data_is_ours(movie_data: usize) -> bool {
 
 /// Checks whether `sprite` is one of our 3-frame auto-switching icon sprites.
 ///
-/// Uses `SpriteDef::pMovieDef` (`pDef + 0x20`) rather than `Sprite::pDefImpl`
-/// (`sprite + 0xb0`) so icons imported into HUD / Pause / Instructional movies
-/// still resolve back to our `":victory:"` icon movie's `MovieDataDef*`.
+/// Verifies `SpriteDef::vtable` before reading `SpriteDef::pMovieDef` (`+0x20`)
+/// and `FrameCount` (`+0x30`), rejecting root sprites whose `pDef` is a
+/// `MovieDataDef` rather than a `SpriteDef`.
 ///
 /// # Safety
 ///
 /// `sprite` is a live, non-null `Scaleform::GFx::Sprite*` on the UI thread.
-unsafe fn is_our_icon_sprite(sprite: *mut c_void) -> bool {
+unsafe fn is_our_icon_sprite(sprite: *mut c_void, title: &Title) -> bool {
+    if title.sprite_def_vtable == 0 {
+        return false;
+    }
     let base = sprite.addr();
-    // SAFETY: `Sprite::pDef` (`SpriteDef*`) at `+0x110`.
+    // SAFETY: `Sprite::pDef` (`TimelineDef*`) at `+0x110`.
     let p_def = unsafe { *(base.wrapping_add(SPRITE_DEF_OFFSET) as *const usize) };
-    if p_def < 0x10000 {
+    if !(0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&p_def) {
+        return false;
+    }
+    // Only `SpriteDef` (`0x663_74b0`) has `pMovieDef` at `+0x20` and `FrameCount` at `+0x30`;
+    // root sprites carry a `MovieDataDef*` here whose `+0x20` is a secondary vtable.
+    // SAFETY: `p_def` is a live polymorphic `TimelineDef*`.
+    if unsafe { *(p_def as *const usize) } != title.sprite_def_vtable {
         return false;
     }
     // Fast reject: 99%+ of sprites do not have exactly 3 frames.
@@ -683,23 +737,7 @@ unsafe fn is_our_icon_sprite(sprite: *mut c_void) -> bool {
     // Primary check: `SpriteDef::pMovieDef` (`MovieDataDef*`) at `pDef + 0x20`.
     // SAFETY: `SpriteDef` layout verified in `FUN_1417b3f90` / `FUN_1417b3ed0`.
     let movie_data = unsafe { *(p_def.wrapping_add(SPRITE_DEF_MOVIE_DATA_OFFSET) as *const usize) };
-    if unsafe { movie_data_is_ours(movie_data) } {
-        return true;
-    }
-    // Fallback check via `Sprite::pDefImpl` (`+0xb0`) -> `BindTaskData (+0x60)` -> `MovieDataDef (+0x18)`.
-    // SAFETY: verified in `FUN_145938750` / `FUN_145938a40`.
-    let movie_def = unsafe { *(base.wrapping_add(SPRITE_MOVIE_DEF_OFFSET) as *const usize) };
-    if movie_def >= 0x10000 {
-        let bind_data = unsafe { *(movie_def.wrapping_add(MOVIE_DEF_BIND_DATA_OFFSET) as *const usize) };
-        if bind_data >= 0x10000 {
-            let def_movie_data =
-                unsafe { *(bind_data.wrapping_add(BIND_DATA_MOVIE_DATA_OFFSET) as *const usize) };
-            if unsafe { movie_data_is_ours(def_movie_data) } {
-                return true;
-            }
-        }
-    }
-    false
+    unsafe { movie_data_is_ours(movie_data, title) }
 }
 
 /// Returns the owning `MovieImpl*` of `sprite`, or `0` if unavailable.
@@ -848,38 +886,28 @@ extern "system" fn create_character_instance_hook(
             );
         }
         if vtable == title.sprite_vtable {
-            // One-time diagnostic for distinct `MovieDataDef`s creating sprites.
-            {
+            // One-time diagnostic for distinct verified `SpriteDef` movies.
+            if title.sprite_def_vtable != 0 && LOGGED_SPRITE_URLS.load(Ordering::Relaxed) < 16 {
                 let base = obj.addr();
                 let p_def = unsafe { *(base.wrapping_add(SPRITE_DEF_OFFSET) as *const usize) };
-                if p_def >= 0x10000 {
+                if (0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&p_def)
+                    && unsafe { *(p_def as *const usize) } == title.sprite_def_vtable
+                {
                     let movie_data =
                         unsafe { *(p_def.wrapping_add(SPRITE_DEF_MOVIE_DATA_OFFSET) as *const usize) };
                     let already = LOGGED_URL_DEFS
                         .iter()
                         .any(|s| s.load(Ordering::Relaxed) == movie_data);
-                    if movie_data >= 0x10000 && !already && LOGGED_SPRITE_URLS.load(Ordering::Relaxed) < 16 {
+                    if (0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&movie_data) && !already {
                         cache_insert(&LOGGED_URL_DEFS, movie_data);
                         let n = LOGGED_SPRITE_URLS.fetch_add(1, Ordering::Relaxed);
                         if n < 16 {
                             let frames = unsafe {
                                 *(p_def.wrapping_add(SPRITE_DEF_FRAME_COUNT_OFFSET) as *const u32)
                             };
-                            let load_task = unsafe {
-                                *(movie_data.wrapping_add(MOVIE_DATA_LOAD_TASK_OFFSET)
-                                    as *const usize)
-                            };
-                            let url_str = if load_task >= 0x10000 {
-                                let url = unsafe {
-                                    *(load_task.wrapping_add(LOAD_TASK_URL_OFFSET)
-                                        as *const UiString)
-                                };
-                                unsafe { UiText::read(url) }
-                                    .map(|t| t.as_str().to_owned())
-                                    .unwrap_or_else(|| "<unreadable>".to_owned())
-                            } else {
-                                "<null-load-task>".to_owned()
-                            };
+                            let url_str = unsafe { read_movie_data_url(movie_data, title) }
+                                .map(|t| t.as_str().to_owned())
+                                .unwrap_or_else(|| "<non-MovieDataDef>".to_owned());
                             tracing::info!(
                                 kind,
                                 frames,
@@ -890,7 +918,7 @@ extern "system" fn create_character_instance_hook(
                     }
                 }
             }
-            if unsafe { is_our_icon_sprite(obj) } {
+            if unsafe { is_our_icon_sprite(obj, title) } {
                 let addr = obj.addr();
                 let movie_addr = movie_impl.addr();
                 if !LOGGED_FIRST_REG.swap(true, Ordering::Relaxed) {
@@ -945,7 +973,7 @@ extern "system" fn sprite_execute_frame0(sprite: *mut c_void) {
         return;
     }
     // SAFETY: `sprite` is a live `GFx::Sprite*` on the UI thread.
-    if !unsafe { is_our_icon_sprite(sprite) } {
+    if !unsafe { is_our_icon_sprite(sprite, title) } {
         return;
     }
     let want = victory_core::pad::active_device() as u32;
@@ -988,18 +1016,18 @@ extern "system" fn sprite_execute_frame0(sprite: *mut c_void) {
 /// `GFx::Sprite::~Sprite` deleting destructor vtable hook (`+0x000`): unregisters
 /// destroyed icon sprites from [`LIVE_SPRITES`] before memory is freed.
 extern "system" fn sprite_dtor_hook(sprite: *mut c_void, flags: i32) -> *mut c_void {
+    let Some(title) = TITLE.get() else {
+        return sprite;
+    };
     if !sprite.is_null() && LIVE_COUNT.load(Ordering::Acquire) > 0 {
         // SAFETY: `orig_dtor` has not run yet so `sprite` and its `pDef` are still intact.
-        if unsafe { is_our_icon_sprite(sprite) } {
+        if unsafe { is_our_icon_sprite(sprite, title) } {
             let addr = sprite.addr();
             let mut live = LIVE_SPRITES.lock().unwrap_or_else(PoisonError::into_inner);
             live.retain(|e| e.sprite != addr);
             LIVE_COUNT.store(live.len(), Ordering::Release);
         }
     }
-    let Some(title) = TITLE.get() else {
-        return sprite;
-    };
     let Some(orig_dtor) = title.sprite_dtor else {
         return sprite;
     };
@@ -1034,7 +1062,7 @@ extern "system" fn sprite_advance_frame(sprite: *mut c_void, next_frame: u8, fra
             }
         }
         // SAFETY: `sprite` is a live `GFx::Sprite*` passed by `MovieImpl::Advance`.
-        if unsafe { is_our_icon_sprite(sprite) } {
+        if unsafe { is_our_icon_sprite(sprite, title) } {
             let synced = unsafe { sync_icon_sprite(sprite, want, title) };
             if synced && DIRTY_SPRITES.load(Ordering::Acquire) > 0 {
                 let addr = sprite.addr();
@@ -1228,6 +1256,9 @@ mod tests {
                     assign_string,
                     create_character: None,
                     sprite_vtable: 0,
+                    sprite_def_vtable: 0,
+                    movie_data_def_vtable: 0,
+                    load_task_data_vtable: 0,
                     sprite_dtor: None,
                     advance_frame: None,
                     execute_frame0: None,
