@@ -632,13 +632,35 @@ pub(super) fn record(
     }
 }
 
+/// Borrowed enhanced buffer barrier on `dst` (no COM AddRef; `dst` is kept alive
+/// by `HostList::batch_args` until reset).
+fn buf_barrier(
+    dst: &ID3D12Resource,
+    sync_before: D3D12_BARRIER_SYNC,
+    sync_after: D3D12_BARRIER_SYNC,
+    access_before: D3D12_BARRIER_ACCESS,
+    access_after: D3D12_BARRIER_ACCESS,
+) -> D3D12_BUFFER_BARRIER {
+    D3D12_BUFFER_BARRIER {
+        SyncBefore: sync_before,
+        SyncAfter: sync_after,
+        AccessBefore: access_before,
+        AccessAfter: access_after,
+        // SAFETY: borrowed COM pointer; `ManuallyDrop` prevents release.
+        pResource: std::mem::ManuallyDrop::new(unsafe { std::mem::transmute_copy(dst) }),
+        Offset: 0,
+        Size: u64::MAX,
+    }
+}
+
 /// Same as [`record`], recording through [`crate::host::rec::Rec`] so that:
-/// - when `join_first` ([`join_barriers`]) is set, `first` coalesces with
-///   previously held barriers and flushes right before `Dispatch` (via `Deref`
-///   on `rec`) instead of prematurely flushing before `record_rec` is entered;
-/// - the trailing `dst: UAV -> INDIRECT_ARGUMENT` transition goes through
-///   `rec.barriers` so it coalesces with following title barriers before the
-///   next `ExecuteIndirect`.
+/// - when `crate::list::enhanced()` and `rec.has_enhanced()` are true, uses
+///   narrow Enhanced Buffer Barriers (`COMPUTE_SHADING/UAV <->
+///   EXECUTE_INDIRECT/INDIRECT_ARGUMENT`) coalesced into a single
+///   `ID3D12GraphicsCommandList7::Barrier` call with the preceding global
+///   barrier, avoiding legacy/enhanced barrier mixing and leaving `dst` in
+///   `COMMON` (zero closing transitions in `batches_common`);
+/// - otherwise coalesces legacy barriers through `rec.barriers` as before.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_rec(
     c: &Clamp,
@@ -650,18 +672,39 @@ pub(super) fn record_rec(
     sources: &[u64],
     jobs: u64,
 ) {
-    let after = transition(
-        dst,
-        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
-    );
     // A buffer in `COMMON` implicitly promotes to `UNORDERED_ACCESS` on first
     // GPU access in D3D12; skip the redundant `COMMON -> UAV` transition.
     let need_trans = before != D3D12_RESOURCE_STATE_COMMON;
+    let use_enhanced = crate::list::enhanced() && rec.has_enhanced();
     // SAFETY: an open list; our root signature and pipeline; live buffers:
     // the sources and the table are read in the common state (promoted).
     unsafe {
-        if join_first {
+        if use_enhanced {
+            if join_first {
+                let _ = rec.global(&crate::host::rec::uav_global_barrier());
+                if need_trans {
+                    let _ = rec.buffer_barrier(buf_barrier(
+                        dst,
+                        D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+                        D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
+                        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    ));
+                }
+            } else {
+                let first = [uav_barrier()];
+                rec.ResourceBarrier(&first);
+                if need_trans {
+                    let _ = rec.buffer_barrier(buf_barrier(
+                        dst,
+                        D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+                        D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
+                        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    ));
+                }
+            }
+        } else if join_first {
             if crate::list::enhanced() && rec.global(&crate::host::rec::uav_global_barrier()) {
                 if need_trans {
                     rec.barriers(&[transition(dst, before, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
@@ -691,6 +734,21 @@ pub(super) fn record_rec(
         rec.Dispatch(shape.groups(), 1, 1);
         // Nothing else the pass writes is read before the next full wait
         // (the budget, by the next pass): only the records have to be there.
-        rec.barriers(&[after]);
+        if use_enhanced {
+            let _ = rec.buffer_barrier(buf_barrier(
+                dst,
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
+            ));
+        } else {
+            let after = transition(
+                dst,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+            );
+            rec.barriers(&[after]);
+        }
     }
 }
