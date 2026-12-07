@@ -442,6 +442,15 @@ impl Rec {
         self.list6.as_ref()
     }
 
+    /// Cached `ID3D12GraphicsCommandList7`, with held barriers recorded first
+    /// (for direct enhanced barriers in host passes such as HWRT).
+    pub(crate) fn list7(&self) -> Option<&ID3D12GraphicsCommandList7> {
+        if self.any.load(Relaxed) {
+            self.flush();
+        }
+        self.list7.as_ref()
+    }
+
     /// Records one enhanced global barrier (held and coalesced with adjacent
     /// global barriers when `on()` is enabled, without flushing legacy
     /// transitions so `more()` still folds round-trips across it); `false` if

@@ -983,15 +983,6 @@ cbuffer Params : register(b0) {
 ByteAddressBuffer g_src : register(t0);
 RWByteAddressBuffer g_dst : register(u0);
 
-uint index_at(uint i) {
-    if (mode == 1) {
-        return g_src.Load(src_bias + i * 4);
-    }
-    uint at = src_bias + i * 2;
-    uint w = g_src.Load(at & ~3u);
-    return (at & 2u) != 0 ? (w >> 16) : (w & 0xFFFFu);
-}
-
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void clamp_ib(uint3 tid : SV_DispatchThreadID) {
@@ -999,7 +990,16 @@ void clamp_ib(uint3 tid : SV_DispatchThreadID) {
     if (t >= count) {
         return;
     }
-    uint3 tri = uint3(index_at(t * 3), index_at(t * 3 + 1), index_at(t * 3 + 2));
+    uint3 tri;
+    if (mode == 1) {
+        tri = g_src.Load3(src_bias + t * 12);
+    } else {
+        uint at = src_bias + t * 6;
+        uint2 w = g_src.Load2(at & ~3u);
+        tri = (at & 2u) != 0
+            ? uint3(w.x >> 16, w.y & 0xFFFFu, w.y >> 16)
+            : uint3(w.x & 0xFFFFu, w.x >> 16, w.y & 0xFFFFu);
+    }
     if (tri.x >= limit || tri.y >= limit || tri.z >= limit) {
         tri = uint3(0, 0, 0);
     }
@@ -1014,7 +1014,7 @@ void copy_vb(uint3 tid : SV_DispatchThreadID) {
         return;
     }
     uint at = src_bias + v * limit;
-    uint3 p = uint3(g_src.Load(at), g_src.Load(at + 4), mode >= 3 ? g_src.Load(at + 8) : 0u);
+    uint3 p = mode >= 3 ? g_src.Load3(at) : uint3(g_src.Load2(at), 0u);
     uint3 m = p & 0x7FFFFFFFu;
     if (m.x > 0x501502F9u || m.y > 0x501502F9u || m.z > 0x501502F9u) {
         p = uint3(0x7FC00000u, 0x7FC00000u, 0x7FC00000u);
@@ -1681,6 +1681,10 @@ struct Work {
     /// (`NON_PIXEL_SHADER_RESOURCE`) before them, unordered access again
     /// after.
     touched: Vec<ID3D12Resource>,
+    /// Currently bound `SANITIZE_HLSL` pipeline on this list (`0` = none,
+    /// `1` = `clamp_ib`, `2` = `copy_vb`), avoiding redundant root-signature
+    /// and PSO binds across consecutive sanitize dispatches in one BLAS batch.
+    sanitize_pso: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -3091,6 +3095,8 @@ impl HwRtManager {
     fn sanitize(
         &self,
         list4: &ID3D12GraphicsCommandList4,
+        work: &mut Work,
+        which: u8,
         pso: &ID3D12PipelineState,
         src: u64,
         dst: u64,
@@ -3103,8 +3109,13 @@ impl HwRtManager {
         // destination a lease it holds; the title's binding is set again
         // after it (`bound`).
         unsafe {
-            list4.SetComputeRootSignature(&self.sanitize_root);
-            list4.SetPipelineState(pso);
+            if work.sanitize_pso == 0 {
+                list4.SetComputeRootSignature(&self.sanitize_root);
+            }
+            if work.sanitize_pso != which {
+                list4.SetPipelineState(pso);
+                work.sanitize_pso = which;
+            }
             list4.SetComputeRoot32BitConstants(0, 4, params.as_ptr().cast(), 0);
             list4.SetComputeRootShaderResourceView(1, src & !15);
             list4.SetComputeRootUnorderedAccessView(2, dst);
@@ -3545,11 +3556,18 @@ impl HwRtManager {
             wave.clear();
             return;
         };
-        let mut uav_barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(wave.len());
+        let list7 = list.list.list7();
+        let mut uav_barriers: Vec<D3D12_RESOURCE_BARRIER> = if list7.is_none() {
+            Vec::with_capacity(wave.len())
+        } else {
+            Vec::new()
+        };
 
         for r in wave.iter() {
             list.keep(&r.dest_as.buffer);
-            uav_barriers.push(uav_barrier_for(&r.dest_as.buffer));
+            if list7.is_none() {
+                uav_barriers.push(uav_barrier_for(&r.dest_as.buffer));
+            }
             if let Some(ref src) = r.src_as {
                 list.keep(&src.buffer);
             }
@@ -3576,10 +3594,30 @@ impl HwRtManager {
                 );
             }
         }
-        // Targeted UAV barriers complete all concurrent BLAS builds/refits in
-        // this wave without draining unrelated graphics/compute work in flight.
-        // SAFETY: open list, every `dest_as.buffer` is kept on `list`.
-        unsafe { list4.ResourceBarrier(&uav_barriers) };
+        // Complete all concurrent BLAS builds/refits in this wave without
+        // draining unrelated graphics/compute work in flight.
+        if let Some(list7) = list7 {
+            let sync_after = D3D12_BARRIER_SYNC_ALL_SHADING
+                | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE
+                | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE
+                | D3D12_BARRIER_SYNC_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO;
+            let gb = D3D12_GLOBAL_BARRIER {
+                SyncBefore: D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+                SyncAfter: sync_after,
+                AccessBefore: D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                AccessAfter: D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+            };
+            let group = D3D12_BARRIER_GROUP {
+                Type: D3D12_BARRIER_TYPE_GLOBAL,
+                NumBarriers: 1,
+                Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &gb },
+            };
+            // SAFETY: open list; `gb` outlives the call.
+            unsafe { list7.Barrier(&[group]) };
+        } else {
+            // SAFETY: open list, every `dest_as.buffer` is kept on `list`.
+            unsafe { list4.ResourceBarrier(&uav_barriers) };
+        }
         STATS[11].fetch_add(1, Ordering::Relaxed);
 
         self.show(
@@ -3659,6 +3697,7 @@ impl HwRtManager {
             // SAFETY: as above.
             unsafe { list4.ResourceBarrier(&to_uav) };
         }
+        work.sanitize_pso = 0;
     }
 
     fn flush_blas_waves(
@@ -3687,14 +3726,33 @@ impl HwRtManager {
             0
         };
 
-        let uav_barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            ..Default::default()
-        };
         // Ensure prior skinning/compute writes to VBs/IBs and prior BLAS builds
-        // are visible to this batch.
-        // SAFETY: open list.
-        unsafe { list4.ResourceBarrier(&[uav_barrier]) };
+        // are visible to this batch without stalling unrelated graphics/copy work.
+        if let Some(list7) = list.list.list7() {
+            let gb = D3D12_GLOBAL_BARRIER {
+                SyncBefore: D3D12_BARRIER_SYNC_ALL_SHADING
+                    | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+                SyncAfter: D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+                AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                    | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                AccessAfter: D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+                    | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+            };
+            let group = D3D12_BARRIER_GROUP {
+                Type: D3D12_BARRIER_TYPE_GLOBAL,
+                NumBarriers: 1,
+                Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &gb },
+            };
+            // SAFETY: open list; `gb` outlives the call.
+            unsafe { list7.Barrier(&[group]) };
+        } else {
+            let uav_barrier = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            };
+            // SAFETY: open list.
+            unsafe { list4.ResourceBarrier(&[uav_barrier]) };
+        }
 
         const ALLOW_UPDATE: i32 =
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0;
@@ -4459,7 +4517,7 @@ impl HwRtManager {
                 let dst = self.work(list, work, u64::from(tris) * 12)?;
                 #[cfg(feature = "diagnostics")]
                 list.note_op(|| format!("hardware RT: index clamp, {tris} triangles, {eff_vc} vertices"));
-                self.sanitize(list4, &self.clamp_ib_pso, host_ib, dst, tris, eff_vc, u32::from(isize == 4));
+                self.sanitize(list4, work, 1, &self.clamp_ib_pso, host_ib, dst, tris, eff_vc, u32::from(isize == 4));
                 *bound = true;
                 SANITY[0].fetch_add(1, Ordering::Relaxed);
                 (dst, icount, DXGI_FORMAT_R32_UINT, eff_vc)
@@ -4483,7 +4541,7 @@ impl HwRtManager {
             let components = if vfmt == DXGI_FORMAT_R32G32B32_FLOAT { 3 } else { 2 };
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("hardware RT: vertex copy, {vcount_eff} vertices"));
-            self.sanitize(list4, &self.copy_vb_pso, host_vb, dst, vcount_eff, vstride as u32, components);
+            self.sanitize(list4, work, 2, &self.copy_vb_pso, host_vb, dst, vcount_eff, vstride as u32, components);
             *bound = true;
             SANITY[1].fetch_add(1, Ordering::Relaxed);
             (vfmt, host_vb, vstride) = (DXGI_FORMAT_R32G32B32_FLOAT, dst, 12);
