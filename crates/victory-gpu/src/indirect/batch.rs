@@ -136,6 +136,24 @@ impl Shape {
             s += &format!("    if (source == {i}) return src{i}.Load(at);\n");
         }
         s += &format!("    return src{}.Load(at);\n}}\n", n - 1);
+        s += "void load_record(uint source, uint at, uint words, out uint r[5]) {\n";
+        s += "    r[0] = 0; r[1] = 0; r[2] = 0; r[3] = 0; r[4] = 0;\n";
+        for i in 0..n {
+            let cond = if i == 0 {
+                format!("    if (source == {i}) {{\n")
+            } else if i + 1 < n {
+                format!("    }} else if (source == {i}) {{\n")
+            } else {
+                "    } else {\n".to_string()
+            };
+            s += &cond;
+            s += &format!(
+                "        if (words == 3) {{ uint3 v = src{i}.Load3(at); r[0] = v.x; r[1] = v.y; r[2] = v.z; }}\n\
+                         else if (words == 4) {{ uint4 v = src{i}.Load4(at); r[0] = v.x; r[1] = v.y; r[2] = v.z; r[3] = v.w; }}\n\
+                         else {{ uint4 v = src{i}.Load4(at); r[0] = v.x; r[1] = v.y; r[2] = v.z; r[3] = v.w; if (words >= 5) r[4] = src{i}.Load(at + 16); }}\n"
+            );
+        }
+        s += "    }\n}\n";
         s += OUT;
         s += BOUND;
         s += "#if !CHECK_BUDGET\n";
@@ -213,15 +231,20 @@ void main(uint gi : SV_GroupIndex) {
         uint4 job = jobs.Load4(16 + idx * 16);
         uint kind = (job.x >> 4) & 15;
         uint words = min((job.x >> 8) & 15, 5);
-        uint record[5] = {0, 0, 0, 0, 0};
-        for (uint w = 0; w < words; w++) {
-            record[w] = load(job.x & 15, job.y + w * 4);
-        }
+        uint record[5];
+        load_record(job.x & 15, job.y, words, record);
         uint cost = 0;
         uint asked = 0;
         bound(kind, record, cost, asked);
-        for (uint s = 0; s < words; s++) {
-            dst_args.Store(job.z + s * 4, record[s]);
+        if (words == 3) {
+            dst_args.Store3(job.z, uint3(record[0], record[1], record[2]));
+        } else if (words == 4) {
+            dst_args.Store4(job.z, uint4(record[0], record[1], record[2], record[3]));
+        } else {
+            dst_args.Store4(job.z, uint4(record[0], record[1], record[2], record[3]));
+            if (words >= 5) {
+                dst_args.Store(job.z + 16, record[4]);
+            }
         }
     }
 }
