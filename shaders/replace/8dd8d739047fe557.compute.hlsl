@@ -75,7 +75,6 @@ void main(uint3 gid : SV_GroupID) {
     float f_tid = asfloat(tid);
 
     if (val0 != 0u) {
-        uint blocks0 = (val0 + denom - 1u) / denom;
         RWByteAddressBuffer b_uav0 = ResourceDescriptorHeap[rv_table_raw_slot(tA, 128u)];
         RWBuffer<float4> list_out0 = ResourceDescriptorHeap[rv_table_slot(tA, 256u)];
         uint slot0 = 0u;
@@ -83,11 +82,12 @@ void main(uint3 gid : SV_GroupID) {
         for (;;) {
             uint cur = WaveReadLaneFirst(bucket);
             if (bucket == cur) {
-                uint max_b = WaveActiveMax(blocks0);
+                uint max_v = WaveActiveMax(val0);
                 uint n_lanes = WaveActiveCountBits(true);
                 uint l_off = WavePrefixCountBits(true);
                 uint b_base = 0u;
                 if (WaveIsFirstLane()) {
+                    uint max_b = (max_v + denom - 1u) / denom;
                     uint ignored;
                     b_uav0.InterlockedMax(cur << 5u, max_b, ignored);
                     b_uav0.InterlockedAdd((cur << 5u) + 4u, n_lanes, b_base);
@@ -105,7 +105,6 @@ void main(uint3 gid : SV_GroupID) {
         prefix_out1[tid] = float4(f_out1, f_out1, f_out1, f_out1);
 
         if (val1 != 0u) {
-            uint blocks1 = (val1 + denom - 1u) / denom;
             RWByteAddressBuffer b_uav1 = ResourceDescriptorHeap[rv_table_raw_slot(tA, 192u)];
             RWBuffer<float4> list_out1 = ResourceDescriptorHeap[rv_table_slot(tA, 96u)];
             uint slot1 = 0u;
@@ -113,11 +112,12 @@ void main(uint3 gid : SV_GroupID) {
             for (;;) {
                 uint cur = WaveReadLaneFirst(bucket);
                 if (bucket == cur) {
-                    uint max_b = WaveActiveMax(blocks1);
+                    uint max_v = WaveActiveMax(val1);
                     uint n_lanes = WaveActiveCountBits(true);
                     uint l_off = WavePrefixCountBits(true);
                     uint b_base = 0u;
                     if (WaveIsFirstLane()) {
+                        uint max_b = (max_v + denom - 1u) / denom;
                         uint ignored;
                         b_uav1.InterlockedMax(cur << 5u, max_b, ignored);
                         b_uav1.InterlockedAdd((cur << 5u) + 4u, n_lanes, b_base);
