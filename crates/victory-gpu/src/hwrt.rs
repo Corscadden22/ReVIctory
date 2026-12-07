@@ -424,9 +424,9 @@ enum FastBuildMode {
 fn fast_build_mode() -> FastBuildMode {
     static MODE: OnceLock<FastBuildMode> = OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("VICTORY_HWRT_FAST_BUILD").ok().as_deref().map(str::trim) {
-        Some("0") | Some("off") | Some("OFF") => FastBuildMode::Off,
+        Some("1") | Some("all") | Some("ALL") => FastBuildMode::All,
         Some("dynamic") | Some("DYNAMIC") => FastBuildMode::Dynamic,
-        _ => FastBuildMode::All,
+        _ => FastBuildMode::Off,
     })
 }
 
@@ -2115,6 +2115,62 @@ void remap(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
         g_stats.InterlockedAdd(0, gs_matched, dummy);
     }
 }
+
+// Fast path for non-feedback frames (`stamp == 0`, 87.5% of TLAS builds):
+// zero LDS, zero GroupMemoryBarrierWithGroupSync, zero g_stats/g_used atomics.
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void remap_fast(uint3 tid : SV_DispatchThreadID) {
+    uint idx = tid.x;
+    if (idx >= num_instances) {
+        return;
+    }
+    uint src_off = src_bias + idx * 64;
+    uint dst_off = idx * 64;
+
+    uint4 d0 = g_src.Load4(src_off + 0);
+    uint4 d1 = g_src.Load4(src_off + 16);
+    uint4 d2 = g_src.Load4(src_off + 32);
+    uint4 d3 = g_src.Load4(src_off + 48);
+
+    uint c_lo = d3.z;
+    uint c_hi = d3.w;
+    uint h_lo = 0;
+    uint h_hi = 0;
+    bool found = false;
+
+    if ((c_lo | c_hi) != 0) {
+        uint slot = hash_u64(c_lo, c_hi) & table_mask;
+        [loop]
+        for (uint step = 0; step < 64; ++step) {
+            uint at = (slot + step) & table_mask;
+            uint4 entry = g_table.Load4(at * 16);
+            if ((entry.x | entry.y) == 0) {
+                break;
+            }
+            if (entry.x == c_lo && entry.y == c_hi) {
+                h_lo = entry.z;
+                h_hi = entry.w;
+                found = (h_lo | h_hi) != 0;
+                break;
+            }
+        }
+    }
+
+    if (found) {
+        d3.z = h_lo;
+        d3.w = h_hi;
+    } else {
+        d3.x &= 0x00FFFFFFu;
+        d3.z = 0;
+        d3.w = 0;
+    }
+
+    g_dst.Store4(dst_off + 0, d0);
+    g_dst.Store4(dst_off + 16, d1);
+    g_dst.Store4(dst_off + 32, d2);
+    g_dst.Store4(dst_off + 48, d3);
+}
 "#;
 
 #[inline]
@@ -2329,6 +2385,7 @@ struct HwRtManager {
     device5: ID3D12Device5,
     remap_root: ID3D12RootSignature,
     remap_pso: ID3D12PipelineState,
+    remap_fast_pso: ID3D12PipelineState,
     /// `SANITIZE_HLSL`: its root signature, `clamp_ib`, `copy_vb`.
     sanitize_root: ID3D12RootSignature,
     clamp_ib_pso: ID3D12PipelineState,
@@ -2339,6 +2396,12 @@ struct HwRtManager {
     leases: Mutex<LeasePool<ID3D12Resource>>,
     empty_tlas: Arc<HostAs>,
     as_map: RwLock<HashMap<u64, Arc<HostAs>>>,
+    /// Tiny dedicated mirror of live TLAS `(console_va, gpu_va, buffer)`
+    /// entries (typically 1-4 total) so hot `tlas_gpu_va` lookups on thin
+    /// threads never contend with BLAS writes to `as_map` and never inflate
+    /// `HostAs`'s `Arc::strong_count` (which `alloc_or_reuse_as` checks for
+    /// in-place reuse). Lock order: after `as_map`.
+    tlas_map: RwLock<Vec<(u64, u64, ID3D12Resource)>>,
     /// Monotonically incremented whenever a BLAS `console_va -> host_va`
     /// mapping is inserted, replaced with a new GPU VA, copied, or evicted.
     as_map_version: AtomicU64,
@@ -2617,19 +2680,23 @@ impl HwRtManager {
     fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
         let device5: ID3D12Device5 = device.cast()?;
         let code = crate::host::compile(REMAP_HLSL, s!("remap"), s!("cs_5_1"))?;
-        // SAFETY: compiled shader carries its own root signature.
-        let (remap_root, remap_pso) = unsafe {
+        let fast_code = crate::host::compile(REMAP_HLSL, s!("remap_fast"), s!("cs_5_1"))?;
+        // SAFETY: compiled shaders carry the same root signature.
+        let (remap_root, remap_pso, remap_fast_pso) = unsafe {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
-            let pso: ID3D12PipelineState =
+            let make_pso = |bc: &[u8]| -> windows::core::Result<ID3D12PipelineState> {
                 device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     pRootSignature: std::mem::transmute_copy(&root),
                     CS: D3D12_SHADER_BYTECODE {
-                        pShaderBytecode: code.as_ptr().cast(),
-                        BytecodeLength: code.len(),
+                        pShaderBytecode: bc.as_ptr().cast(),
+                        BytecodeLength: bc.len(),
                     },
                     ..Default::default()
-                })?;
-            (root, pso)
+                })
+            };
+            let pso = make_pso(&code)?;
+            let fast_pso = make_pso(&fast_code)?;
+            (root, pso, fast_pso)
         };
         let clamp_code = crate::host::compile(SANITIZE_HLSL, s!("clamp_ib"), s!("cs_5_1"))?;
         let copy_code = crate::host::compile(SANITIZE_HLSL, s!("copy_vb"), s!("cs_5_1"))?;
@@ -2749,6 +2816,7 @@ impl HwRtManager {
             device5,
             remap_root,
             remap_pso,
+            remap_fast_pso,
             sanitize_root,
             clamp_ib_pso,
             copy_vb_pso,
@@ -2756,6 +2824,7 @@ impl HwRtManager {
             leases: Mutex::new(LeasePool::new()),
             empty_tlas,
             as_map: RwLock::new(HashMap::new()),
+            tlas_map: RwLock::new(Vec::new()),
             as_map_version: AtomicU64::new(1),
             blas_table: Mutex::new([CachedBlasTable::default(), CachedBlasTable::default()]),
             shown: RwLock::new(HashMap::new()),
@@ -3153,9 +3222,27 @@ impl HwRtManager {
             refs: Mutex::new(None),
             memory: (kind == AsKind::Blas).then(|| Arc::new(BlasMemory::new(alloc_size, &LEDGER))),
         });
-        {
+        let replaced_tlas = {
             let mut map = self.as_map.write().unwrap_or_else(|e| e.into_inner());
-            map.insert(console_va, entry.clone());
+            map.insert(console_va, entry.clone()).is_some_and(|old| old.kind == AsKind::Tlas)
+        };
+        let mut old_tlas_buf: Option<ID3D12Resource> = None;
+        if kind == AsKind::Tlas {
+            let mut tlas = self.tlas_map.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = tlas.iter_mut().find(|(va, _, _)| *va == console_va) {
+                slot.1 = entry.gpu_va;
+                old_tlas_buf = Some(std::mem::replace(&mut slot.2, entry.buffer.clone()));
+            } else {
+                tlas.push((console_va, entry.gpu_va, entry.buffer.clone()));
+            }
+        } else if replaced_tlas {
+            let mut tlas = self.tlas_map.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = tlas.iter().position(|(va, _, _)| *va == console_va) {
+                old_tlas_buf = Some(tlas.swap_remove(pos).2);
+            }
+        }
+        if let Some(buf) = old_tlas_buf {
+            retire_resource(buf);
         }
         if kind == AsKind::Tlas && live_enabled() {
             crate::descriptor::refresh_tlas_views(console_va, entry.gpu_va, &entry.buffer);
@@ -4625,7 +4712,7 @@ impl HwRtManager {
                     let src_uav = uav_barrier_for(&src_shadow.buffer);
                     list4.ResourceBarrier(std::slice::from_ref(&src_uav));
                     list4.SetComputeRootSignature(&self.remap_root);
-                    list4.SetPipelineState(&self.remap_pso);
+                    list4.SetPipelineState(if stamp != 0 { &self.remap_pso } else { &self.remap_fast_pso });
                     list4.SetComputeRoot32BitConstants(0, 4, params.as_ptr().cast(), 0);
                     list4.SetComputeRootShaderResourceView(1, src_aligned);
                     list4.SetComputeRootShaderResourceView(2, table_buf.GetGPUVirtualAddress());
@@ -4951,6 +5038,7 @@ impl HwRtManager {
             return;
         }
         let mut is_blas = false;
+        let mut tlas_update: Option<Option<(u64, ID3D12Resource)>> = None;
         {
             let mut map = self.as_map.write().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&src).cloned() {
@@ -4961,8 +5049,38 @@ impl HwRtManager {
                 if is_blas {
                     self.show_copy(list, dest, src);
                 }
-                map.insert(dest, existing);
+                let tlas_info = (existing.kind == AsKind::Tlas).then(|| (existing.gpu_va, existing.buffer.clone()));
+                let prev_tlas = map.insert(dest, existing).is_some_and(|old| old.kind == AsKind::Tlas);
+                if let Some(info) = tlas_info {
+                    tlas_update = Some(Some(info));
+                } else if prev_tlas {
+                    tlas_update = Some(None);
+                }
                 STATS[4].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if let Some(upd) = tlas_update {
+            let mut old_tlas_buf: Option<ID3D12Resource> = None;
+            {
+                let mut tlas = self.tlas_map.write().unwrap_or_else(|e| e.into_inner());
+                match upd {
+                    Some((gpu_va, buffer)) => {
+                        if let Some(slot) = tlas.iter_mut().find(|(va, _, _)| *va == dest) {
+                            slot.1 = gpu_va;
+                            old_tlas_buf = Some(std::mem::replace(&mut slot.2, buffer));
+                        } else {
+                            tlas.push((dest, gpu_va, buffer));
+                        }
+                    }
+                    None => {
+                        if let Some(pos) = tlas.iter().position(|(va, _, _)| *va == dest) {
+                            old_tlas_buf = Some(tlas.swap_remove(pos).2);
+                        }
+                    }
+                }
+            }
+            if let Some(buf) = old_tlas_buf {
+                retire_resource(buf);
             }
         }
         if is_blas {
@@ -5366,6 +5484,7 @@ impl HwRtManager {
         }
         if !deferred_blas.is_empty() {
             let mut dropped: Vec<Arc<HostAs>> = Vec::new();
+            let mut removed_tlas: Vec<u64> = Vec::new();
             let mut changed = false;
             {
                 // Lock order: `queue` -> `lru` -> `as_map` -> `shown`.
@@ -5383,12 +5502,32 @@ impl HwRtManager {
                     q.waiting.remove(b.dest_va);
                     lru.record_paused(b, frame);
                     if let Some(old) = map.remove(&b.dest_va) {
+                        if old.kind == AsKind::Tlas {
+                            removed_tlas.push(b.dest_va);
+                        }
                         dropped.push(old);
                         changed = true;
                     }
                     if shown.remove(&b.dest_va).is_some() {
                         changed = true;
                     }
+                }
+            }
+            if !removed_tlas.is_empty() {
+                let mut retired_tlas = Vec::new();
+                {
+                    let mut tlas = self.tlas_map.write().unwrap_or_else(|e| e.into_inner());
+                    let mut i = 0;
+                    while i < tlas.len() {
+                        if removed_tlas.contains(&tlas[i].0) {
+                            retired_tlas.push(tlas.swap_remove(i).2);
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+                for buf in retired_tlas {
+                    retire_resource(buf);
                 }
             }
             drop(dropped);
@@ -5429,6 +5568,7 @@ impl HwRtManager {
         }
         let frame = crate::frame::current();
         let mut dropped: Option<Arc<HostAs>> = None;
+        let mut removed_tlas = false;
         let mut changed = false;
         {
             // Lock order: `queue` -> `lru` -> `as_map` -> `shown`.
@@ -5439,11 +5579,21 @@ impl HwRtManager {
             q.waiting.remove(dest);
             lru.copied_paused(dest, src, frame);
             if let Some(old) = map.remove(&dest) {
+                removed_tlas = old.kind == AsKind::Tlas;
                 dropped = Some(old);
                 changed = true;
             }
             if shown.remove(&dest).is_some() {
                 changed = true;
+            }
+        }
+        if removed_tlas {
+            let removed_buf = {
+                let mut tlas = self.tlas_map.write().unwrap_or_else(|e| e.into_inner());
+                tlas.iter().position(|(va, _, _)| *va == dest).map(|pos| tlas.swap_remove(pos).2)
+            };
+            if let Some(buf) = removed_buf {
+                retire_resource(buf);
             }
         }
         drop(dropped);
@@ -5458,17 +5608,19 @@ impl HwRtManager {
 pub(crate) fn tlas_gpu_va(list: &HostList, console_tlas_va: u64) -> u64 {
     let Some(mgr) = manager() else { return 0 };
     if live_enabled() && console_tlas_va != 0 {
-        let map = mgr.as_map.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(&console_tlas_va)
-            && entry.kind == AsKind::Tlas
-        {
+        let tlas = mgr.tlas_map.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, gpu_va, buffer)) = tlas.iter().find(|(va, _, _)| *va == console_tlas_va) {
             STATS[6].fetch_add(1, Ordering::Relaxed);
-            list.keep(&entry.buffer);
-            return entry.gpu_va;
+            if list.first_use((1usize << 61) | (buffer.as_raw() as usize)) {
+                list.keep(buffer);
+            }
+            return *gpu_va;
         }
         STATS[7].fetch_add(1, Ordering::Relaxed);
     }
-    list.keep(&mgr.empty_tlas.buffer);
+    if list.first_use((1usize << 61) | (mgr.empty_tlas.buffer.as_raw() as usize)) {
+        list.keep(&mgr.empty_tlas.buffer);
+    }
     mgr.empty_tlas.gpu_va
 }
 
@@ -5477,12 +5629,10 @@ pub(crate) fn tlas_gpu_va(list: &HostList, console_tlas_va: u64) -> u64 {
 pub(crate) fn tlas_for_descriptor(console_tlas_va: u64) -> Option<(u64, ID3D12Resource)> {
     let mgr = manager()?;
     if live_enabled() && console_tlas_va != 0 {
-        let map = mgr.as_map.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(&console_tlas_va)
-            && entry.kind == AsKind::Tlas
-        {
+        let tlas = mgr.tlas_map.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, gpu_va, buffer)) = tlas.iter().find(|(va, _, _)| *va == console_tlas_va) {
             STATS[6].fetch_add(1, Ordering::Relaxed);
-            return Some((entry.gpu_va, entry.buffer.clone()));
+            return Some((*gpu_va, buffer.clone()));
         }
         STATS[7].fetch_add(1, Ordering::Relaxed);
     }
@@ -5503,6 +5653,23 @@ pub(crate) fn title_memory_freed(at: usize, len: usize) {
     map.retain(|&va, _| !(lo <= va && va < hi));
     let mut removed = before - map.len();
     drop(map);
+    if removed > 0 {
+        let mut retired_tlas = Vec::new();
+        {
+            let mut tlas = mgr.tlas_map.write().unwrap_or_else(|e| e.into_inner());
+            let mut i = 0;
+            while i < tlas.len() {
+                if lo <= tlas[i].0 && tlas[i].0 < hi {
+                    retired_tlas.push(tlas.swap_remove(i).2);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for buf in retired_tlas {
+            retire_resource(buf);
+        }
+    }
     mgr.hide(|va| lo <= va && va < hi);
     // Requests waiting for a structure there go with it.
     removed += mgr.queue.lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|va| !(lo <= va && va < hi));
