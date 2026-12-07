@@ -634,7 +634,7 @@ pub(super) fn record(
 
 /// Borrowed enhanced buffer barrier on `dst` (no COM AddRef; `dst` is kept alive
 /// by `HostList::batch_args` until reset).
-fn buf_barrier(
+pub(super) fn buf_barrier(
     dst: &ID3D12Resource,
     sync_before: D3D12_BARRIER_SYNC,
     sync_after: D3D12_BARRIER_SYNC,

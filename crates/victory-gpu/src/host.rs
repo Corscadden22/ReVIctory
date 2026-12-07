@@ -10231,6 +10231,12 @@ impl HostList {
             }
             deferred.indirect_readable = 0;
         }
+        // Under enhanced barriers, `indirect::clamp` synchronizes `scratch`
+        // solely via `D3D12_BUFFER_BARRIER` (leaving it in `COMMON`), so no
+        // closing legacy state transition is needed.
+        if crate::list::enhanced() && self.list.has_enhanced() {
+            return;
+        }
         let barrier = transition(
             scratch,
             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
