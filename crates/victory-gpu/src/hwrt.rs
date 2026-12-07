@@ -4462,10 +4462,19 @@ impl HwRtManager {
         let started = std::time::Instant::now();
         let want_compaction = b.postbuild.iter().any(|&(_, kind)| kind == 0);
         let mut flags = pc_build_flags(b.flags, want_compaction);
-        let uav_barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            ..Default::default()
+        let uav_barrier_for = |res: &ID3D12Resource| -> D3D12_RESOURCE_BARRIER {
+            D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                        // SAFETY: non-owning pointer kept alive by `list.keep` for the command list's lifetime.
+                        pResource: unsafe { std::mem::transmute_copy(res) },
+                    }),
+                },
+            }
         };
+        let mut used_buf_restore: Option<ID3D12Resource> = None;
         {
             // --- TLAS BUILD ---
             // Always perform full TLAS rebuild (fast on RT cores, avoids stale
@@ -4611,7 +4620,8 @@ impl HwRtManager {
                 };
                 // SAFETY: open list, live buffers kept on list, the title's binding is set again after it (`bound`).
                 unsafe {
-                    list4.ResourceBarrier(std::slice::from_ref(&uav_barrier));
+                    let src_uav = uav_barrier_for(&src_shadow.buffer);
+                    list4.ResourceBarrier(std::slice::from_ref(&src_uav));
                     list4.SetComputeRootSignature(&self.remap_root);
                     list4.SetPipelineState(&self.remap_pso);
                     list4.SetComputeRoot32BitConstants(0, 4, params.as_ptr().cast(), 0);
@@ -4631,11 +4641,9 @@ impl HwRtManager {
                             ),
                         ]);
                         list4.CopyBufferRegion(&readback, 0, &used_buf, 0, u64::from(cap) * 4);
-                        list4.ResourceBarrier(&[crate::host::transition(
-                            &used_buf,
-                            D3D12_RESOURCE_STATE_COPY_SOURCE,
-                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        )]);
+                        // Defer `used_buf` COPY_SOURCE -> UNORDERED_ACCESS into the
+                        // single post-TLAS barrier batch (TLAS build never touches `used_buf`).
+                        used_buf_restore = Some(used_buf);
                     } else {
                         list4.ResourceBarrier(&[inst_to_read]);
                     }
@@ -4661,21 +4669,35 @@ impl HwRtManager {
                 },
                 &inputs,
             );
-            let restore_inst_uav = |list4: &ID3D12GraphicsCommandList4, dst_inst: &Option<ID3D12Resource>| {
+            let restore_leased = |list4: &ID3D12GraphicsCommandList4,
+                                  dst_inst: &Option<ID3D12Resource>,
+                                  used_buf: &Option<ID3D12Resource>| {
+                let mut barriers: [D3D12_RESOURCE_BARRIER; 2] =
+                    [D3D12_RESOURCE_BARRIER::default(), D3D12_RESOURCE_BARRIER::default()];
+                let mut count = 0usize;
                 if let Some(dst_inst_buf) = dst_inst {
-                    // SAFETY: `dst_inst_buf` was transitioned to NON_PIXEL_SHADER_RESOURCE above;
-                    // restore UNORDERED_ACCESS before returning it to the lease pool on early exit.
-                    unsafe {
-                        list4.ResourceBarrier(&[crate::host::transition(
-                            dst_inst_buf,
-                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        )]);
-                    }
+                    barriers[count] = crate::host::transition(
+                        dst_inst_buf,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    );
+                    count += 1;
+                }
+                if let Some(used_buf) = used_buf {
+                    barriers[count] = crate::host::transition(
+                        used_buf,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    );
+                    count += 1;
+                }
+                if count > 0 {
+                    // SAFETY: leased buffers kept on list; restoring UNORDERED_ACCESS on early exit.
+                    unsafe { list4.ResourceBarrier(&barriers[..count]) };
                 }
             };
             let Some((_, scratch_va)) = self.lease(list, info.ScratchDataSizeInBytes) else {
-                restore_inst_uav(&list4, &dst_inst_used);
+                restore_leased(&list4, &dst_inst_used, &used_buf_restore);
                 return;
             };
             let Some(dest_as) = self.alloc_or_reuse_as(
@@ -4689,7 +4711,7 @@ impl HwRtManager {
                 inputs.NumDescs,
                 false,
             ) else {
-                restore_inst_uav(&list4, &dst_inst_used);
+                restore_leased(&list4, &dst_inst_used, &used_buf_restore);
                 return;
             };
             list.keep(&dest_as.buffer);
@@ -4705,25 +4727,29 @@ impl HwRtManager {
                     },
                     None,
                 );
+                let mut post: [D3D12_RESOURCE_BARRIER; 3] = [
+                    uav_barrier_for(&dest_as.buffer),
+                    D3D12_RESOURCE_BARRIER::default(),
+                    D3D12_RESOURCE_BARRIER::default(),
+                ];
+                let mut post_n = 1usize;
                 if let Some(ref dst_inst_buf) = dst_inst_used {
-                    let inst_to_uav = D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                            Transition: std::mem::ManuallyDrop::new(
-                                D3D12_RESOURCE_TRANSITION_BARRIER {
-                                    pResource: std::mem::transmute_copy(dst_inst_buf),
-                                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                    StateBefore: D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                    StateAfter: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                },
-                            ),
-                        },
-                    };
-                    list4.ResourceBarrier(&[uav_barrier, inst_to_uav]);
-                } else {
-                    list4.ResourceBarrier(&[uav_barrier]);
+                    post[post_n] = crate::host::transition(
+                        dst_inst_buf,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    );
+                    post_n += 1;
                 }
+                if let Some(ref used_buf) = used_buf_restore {
+                    post[post_n] = crate::host::transition(
+                        used_buf,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    );
+                    post_n += 1;
+                }
+                list4.ResourceBarrier(&post[..post_n]);
             }
             self.emit_postbuild(list, &list4, dest_as.gpu_va, info.ResultDataMaxSizeInBytes, &b.postbuild);
             STATS[13].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
